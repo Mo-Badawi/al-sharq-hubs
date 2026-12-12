@@ -1,0 +1,19 @@
+{
+  "name": "al-sharq-hubs",
+  "version": "1.0.0",
+  "description": "Al Sharq Hubs — explore Al Sharq Youth hubs, events and leaderboard",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node seed.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "express": "^4.22.3"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}
