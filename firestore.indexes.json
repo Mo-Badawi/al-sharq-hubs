@@ -1,0 +1,14 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "members", "fieldPath": "user_id",
+      "indexes": [ { "order": "ASCENDING", "queryScope": "COLLECTION" }, { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" } ] },
+    { "collectionGroup": "members", "fieldPath": "status",
+      "indexes": [ { "order": "ASCENDING", "queryScope": "COLLECTION" }, { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" } ] },
+    { "collectionGroup": "registrations", "fieldPath": "user_id",
+      "indexes": [ { "order": "ASCENDING", "queryScope": "COLLECTION" }, { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" } ] },
+    { "collectionGroup": "posters", "fieldPath": "data", "indexes": [] },
+    { "collectionGroup": "thumbs", "fieldPath": "data", "indexes": [] },
+    { "collectionGroup": "profiles", "fieldPath": "avatar", "indexes": [] }
+  ]
+}

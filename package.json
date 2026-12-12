@@ -5,7 +5,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "seed": "node seed.js"
+    "seed": "node seed.js",
+    "build:firebase": "esbuild build/firebase-entry.js --bundle --minify --format=iife --global-name=FB --legal-comments=none --banner:js='/* Firebase JS SDK (c) Google LLC, Apache-2.0 licence: https://github.com/firebase/firebase-js-sdk */' --outfile=public/vendor/firebase.js"
   },
   "keywords": [],
   "author": "",
@@ -15,5 +16,9 @@
   },
   "engines": {
     "node": ">=22.5"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "firebase": "^13.5.0"
   }
 }

@@ -1,0 +1,223 @@
+rules_version = '2';
+
+// Al Sharq Hubs: Firestore security rules.
+// The browser app does the work, so these rules are what actually enforce roles and privacy.
+//
+// Roles (users/{uid}.role): super_admin > admin > coordinator > user
+//   super_admin  sees every account, changes roles
+//   admin        creates hubs, assigns coordinators, manages every hub
+//   coordinator  manages the hubs where hubs/{id}.coordinator_id is their uid
+//   user         browses, joins hubs, registers for events
+//
+// Member lists (hubs/{id}/members) are readable only by admins, the hub's coordinator and the member.
+// An event's attend link (events/{id}/private/link) is readable only by registrants and managers.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function userPath(u) { return /databases/$(database)/documents/users/$(u); }
+    function hubPath(h) { return /databases/$(database)/documents/hubs/$(h); }
+    function memberPath(h, u) { return /databases/$(database)/documents/hubs/$(h)/members/$(u); }
+    function eventPath(e) { return /databases/$(database)/documents/events/$(e); }
+    function regPath(e, u) { return /databases/$(database)/documents/events/$(e)/registrations/$(u); }
+    function userDoc() { return get(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function active() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc().data.get('disabled', false) != true;
+    }
+    function role() { return userDoc().data.role; }
+    function isAdmin() { return active() && role() in ['admin', 'super_admin']; }
+    function isSuper() { return active() && role() == 'super_admin'; }
+    function isStaff() { return active() && role() in ['admin', 'super_admin', 'coordinator']; }
+    function hubDoc(h) { return get(/databases/$(database)/documents/hubs/$(h)); }
+    function manages(h) {
+      return isAdmin() || (active() && h is string
+        && exists(/databases/$(database)/documents/hubs/$(h))
+        && hubDoc(h).data.coordinator_id == me());
+    }
+    // The owner's account becomes super admin automatically once its email is verified.
+    // Only a SHA-256 hash of the email is stored here, so the address is not published.
+    function isOwner() {
+      return signedIn()
+        && request.auth.token.email_verified == true
+        && hashing.sha256(request.auth.token.email.lower()).toHexString().lower()
+           == '55a164b85dbf0adf69f306379b6b207d3dabafd56472d4517a25e70e55bb68b0';
+    }
+    function changedOnly(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+    function str(v, max) { return v is string && v.size() <= max; }
+    function req(v, max) { return v is string && v.size() > 0 && v.size() <= max; }
+    function opt(v, max) { return v == null || str(v, max); }
+    function link(v) { return v is string && v.size() <= 500 && v.matches('https?://[^\\s]+'); }
+    function image(v, max) { return v is string && v.size() <= max && v.matches('data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+'); }
+
+    // ---------- accounts ----------
+    function validUser(d) {
+      return req(d.name, 100) && opt(d.get('phone', null), 40) && opt(d.get('country', null), 80)
+        && opt(d.get('city', null), 80) && opt(d.get('bio', null), 600)
+        && (d.get('settings', null) == null || d.settings is map);
+    }
+
+    match /users/{u} {
+      allow read: if (signedIn() && me() == u) || isStaff();
+
+      allow create: if signedIn() && me() == u
+        && request.resource.data.email == request.auth.token.email
+        && (request.resource.data.role == 'user' || (request.resource.data.role == 'super_admin' && isOwner()))
+        && !('disabled' in request.resource.data)
+        && request.resource.data.keys().hasOnly(['name', 'email', 'phone', 'country', 'city', 'bio', 'role', 'settings', 'created_at', 'updated_at'])
+        && validUser(request.resource.data);
+
+      allow update: if
+        // people edit their own profile, but never their role, email or status
+        (signedIn() && me() == u && resource.data.get('disabled', false) != true
+          && changedOnly(['name', 'phone', 'country', 'city', 'bio', 'settings', 'updated_at'])
+          && validUser(request.resource.data))
+        // the owner claims super admin once their email is verified
+        || (signedIn() && me() == u && isOwner() && changedOnly(['role']) && request.resource.data.role == 'super_admin')
+        // super admins change other people's roles, or disable (delete) accounts that are not super admins
+        || (isSuper() && u != me() && changedOnly(['role', 'disabled'])
+          && request.resource.data.role in ['super_admin', 'admin', 'coordinator', 'user']
+          && (request.resource.data.get('disabled', false) == false || resource.data.role != 'super_admin'))
+        // admins make someone a coordinator when assigning them to a hub
+        || (isAdmin() && changedOnly(['role']) && resource.data.role == 'user' && request.resource.data.role == 'coordinator');
+
+      allow delete: if signedIn() && me() == u;
+    }
+
+    match /profiles/{u} {
+      allow read: if active();
+      allow create, update: if signedIn() && me() == u
+        && request.resource.data.keys().hasOnly(['name', 'avatar', 'country'])
+        && req(request.resource.data.name, 100)
+        && (request.resource.data.get('avatar', null) == null || image(request.resource.data.avatar, 420000))
+        && opt(request.resource.data.get('country', null), 80);
+      allow delete: if (signedIn() && me() == u) || isSuper();
+    }
+
+    // ---------- hubs ----------
+    function validHub(d) {
+      return req(d.name, 120) && req(d.country, 80) && opt(d.get('city', null), 80)
+        && opt(d.get('description', null), 4000) && opt(d.get('instagram', null), 100)
+        && (d.coordinator_id == null || d.coordinator_id is string)
+        && (d.coordinator == null || d.coordinator is map)
+        && d.members_count is int && d.members_count >= 0;
+    }
+
+    match /hubs/{h} {
+      allow read: if active();
+      allow create: if isAdmin() && validHub(request.resource.data) && request.resource.data.members_count == 0;
+      allow delete: if isAdmin();
+      allow update: if (isAdmin() && validHub(request.resource.data))
+        // the coordinator keeps the member count and their own contact card up to date
+        || (active() && resource.data.coordinator_id == me()
+          && (changedOnly(['members_count'])
+            || (changedOnly(['coordinator']) && request.resource.data.coordinator.id == me())))
+        // an approved member leaving lowers the count by one
+        || (active() && changedOnly(['members_count'])
+          && request.resource.data.members_count == resource.data.members_count - 1
+          && exists(memberPath(h, me()))
+          && get(memberPath(h, me())).data.status == 'approved'
+          && !existsAfter(memberPath(h, me())));
+
+      match /members/{m} {
+        allow read: if (signedIn() && me() == m) || manages(h);
+        allow create: if request.resource.data.user_id == m && request.resource.data.hub_id == h
+          && request.resource.data.keys().hasOnly(['user_id', 'hub_id', 'status', 'name', 'email', 'phone', 'country', 'created_at'])
+          && (
+            // asking to join
+            (active() && me() == m && request.resource.data.status == 'pending'
+              && request.resource.data.email == request.auth.token.email)
+            // a manager adds someone who already has an account
+            || (manages(h) && request.resource.data.status == 'approved' && exists(userPath(m)))
+          );
+        allow update: if manages(h) && changedOnly(['status']) && request.resource.data.status == 'approved';
+        allow delete: if (signedIn() && me() == m) || manages(h);
+      }
+    }
+
+    // ---------- events ----------
+    function validEvent(d) {
+      return d.hub_id is string && exists(hubPath(d.hub_id))
+        && req(d.title, 150) && opt(d.get('description', null), 5000) && opt(d.get('category', null), 50)
+        && opt(d.get('location', null), 200)
+        && req(d.starts_at, 40) && opt(d.get('ends_at', null), 40) && d.start_ms is int
+        && (d.get('capacity', null) == null || (d.capacity is int && d.capacity > 0))
+        && d.members_only is bool && d.has_attend_link is bool && d.has_poster is bool
+        && d.registered_count is int && d.registered_count >= 0;
+    }
+
+    match /events/{e} {
+      allow read: if active();
+      allow create: if manages(request.resource.data.hub_id) && validEvent(request.resource.data)
+        && request.resource.data.registered_count == 0;
+      allow delete: if manages(resource.data.hub_id);
+      allow update: if (manages(resource.data.hub_id) && request.resource.data.hub_id == resource.data.hub_id
+          && validEvent(request.resource.data))
+        // registering or unregistering moves the count by exactly one, together with the registration itself
+        || (active() && changedOnly(['registered_count']) && (
+          (request.resource.data.registered_count == resource.data.registered_count + 1
+            && !exists(regPath(e, me())) && existsAfter(regPath(e, me())))
+          || (request.resource.data.registered_count == resource.data.registered_count - 1
+            && exists(regPath(e, me())) && !existsAfter(regPath(e, me())))));
+
+      match /private/{d} {
+        allow read: if manages(get(eventPath(e)).data.hub_id) || exists(regPath(e, me()));
+        allow create, update: if manages(request.resource.data.hub_id)
+          && getAfter(eventPath(e)).data.hub_id == request.resource.data.hub_id
+          && request.resource.data.keys().hasOnly(['hub_id', 'attend_link'])
+          && link(request.resource.data.attend_link);
+        allow delete: if manages(resource.data.hub_id);
+      }
+
+      match /registrations/{r} {
+        allow read: if (signedIn() && me() == r) || manages(get(eventPath(e)).data.hub_id);
+        allow create: if active() && me() == r
+          && request.resource.data.user_id == r && request.resource.data.event_id == e
+          && request.resource.data.keys().hasOnly(['user_id', 'event_id', 'hub_id', 'name', 'email', 'phone', 'country', 'created_at'])
+          && canRegister(e, get(eventPath(e)).data);
+        allow delete: if (signedIn() && me() == r
+            && getAfter(eventPath(e)).data.registered_count == get(eventPath(e)).data.registered_count - 1)
+          || manages(get(eventPath(e)).data.hub_id);
+      }
+    }
+
+    function canRegister(e, ev) {
+      return ev.start_ms > request.time.toMillis()
+        && getAfter(eventPath(e)).data.registered_count == ev.registered_count + 1
+        && (ev.get('capacity', null) == null || ev.registered_count < ev.capacity)
+        && (ev.members_only != true || manages(ev.hub_id)
+          || (exists(memberPath(ev.hub_id, me()))
+            && get(memberPath(ev.hub_id, me())).data.status == 'approved'));
+    }
+
+    // Full posters and small list thumbnails, kept out of the event documents so lists stay light.
+    match /posters/{e} {
+      allow read: if active();
+      allow create, update: if manages(request.resource.data.hub_id)
+        && getAfter(eventPath(e)).data.hub_id == request.resource.data.hub_id
+        && request.resource.data.keys().hasOnly(['hub_id', 'data'])
+        && image(request.resource.data.data, 1000000);
+      allow delete: if manages(resource.data.hub_id);
+    }
+    match /thumbs/{e} {
+      allow read: if active();
+      allow create, update: if manages(request.resource.data.hub_id)
+        && getAfter(eventPath(e)).data.hub_id == request.resource.data.hub_id
+        && request.resource.data.keys().hasOnly(['hub_id', 'data'])
+        && image(request.resource.data.data, 80000);
+      allow delete: if manages(resource.data.hub_id);
+    }
+
+    // ---------- cross-hub lists (my memberships, my events, admin overview) ----------
+    match /{p=**}/members/{m} {
+      allow read: if (signedIn() && resource.data.user_id == me()) || isAdmin();
+    }
+    match /{p=**}/registrations/{r} {
+      allow read: if (signedIn() && resource.data.user_id == me()) || isAdmin();
+    }
+  }
+}

@@ -1,0 +1,35 @@
+name: Deploy Firebase rules
+
+# Publishes firestore.rules and firestore.indexes.json to the Firebase project.
+# Needs the repository secret FIREBASE_SERVICE_ACCOUNT (the service-account JSON key from
+# Firebase console > Project settings > Service accounts).
+
+on:
+  push:
+    branches: [main]
+    paths: [firestore.rules, firestore.indexes.json, firebase.json, .firebaserc, .github/workflows/firebase.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Deploy Firestore rules and indexes
+        env:
+          SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$SERVICE_ACCOUNT" ]; then
+            echo "::error::The FIREBASE_SERVICE_ACCOUNT secret is missing. Add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          printf '%s' "$SERVICE_ACCOUNT" > "$RUNNER_TEMP/sa.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
+          npx --yes firebase-tools@15 deploy --only firestore --project al-sharq-youth --non-interactive
+          rm -f "$RUNNER_TEMP/sa.json"

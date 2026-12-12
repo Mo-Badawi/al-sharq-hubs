@@ -19,11 +19,27 @@ Member lists are private. Only admins and that hub's coordinator can see them. E
 
 **Activity score (leaderboard):** a hub gets **10 points for every event it has held**, plus **1 point for every person who attended** a past event. Upcoming events add points once they have happened, so nobody can climb the ranking by posting events that never take place. You can change both values at the top of `server.js`.
 
-## Live demo
+## Live app
 
 **https://mo-badawi.github.io/al-sharq-hubs/**
 
-GitHub Pages can only host static files, so this version runs its backend in the browser (`public/local-api.js`) with sample data. Everything works, but each visitor's sign-ups, registrations and edits are saved **on their own device only**, so people don't see each other's data. The sign-in page has one-click demo buttons for **super admin, admin, coordinator and member**. For the real, shared app, run the Node server below on a host such as Render or Railway. The same frontend switches to it automatically.
+The site is hosted on GitHub Pages, and its data lives in **Firebase** (project `al-sharq-youth`, free Spark plan):
+
+- **Firebase Authentication** handles accounts: email and password, password reset and email verification.
+- **Cloud Firestore** stores hubs, events, memberships, registrations, posters and profile photos.
+- **`firestore.rules`** enforces the roles and privacy rules on Google's side, so they hold even if someone bypasses the website.
+
+The first super admin is the account whose email matches the SHA-256 hash in `firestore.rules`. It is promoted automatically once that email is verified. The address itself is not stored in the code.
+
+### Deploying
+
+- **Website:** every push to `main` publishes the `public/` folder to GitHub Pages (`.github/workflows/pages.yml`).
+- **Security rules and indexes:** pushes that change `firestore.rules` or `firestore.indexes.json` deploy them to Firebase (`.github/workflows/firebase.yml`). This needs the `FIREBASE_SERVICE_ACCOUNT` repository secret.
+- **Firebase SDK:** it is bundled into `public/vendor/firebase.js`. Rebuild it with `npm run build:firebase` after updating the `firebase` package.
+
+### Free plan limits
+
+The Spark plan allows 50,000 document reads and 20,000 writes per day, which is plenty for a youth network. Each visit reads the hubs and events once, then only changes. If the app ever outgrows that, switching the project to the Blaze plan costs cents per month at this size.
 
 ## Settings
 
@@ -36,7 +52,9 @@ From the profile menu, **Settings** lets each person choose:
 
 Settings are saved on the device and synced to the account.
 
-## Run it
+## Run it with your own server (optional)
+
+The app also includes a self-contained Node server with SQLite, for hosting without Firebase. When the page is served by this server, it uses the server instead of Firebase.
 
 Requires **Node.js 22.5 or newer** (it uses Node's built-in SQLite, so there are no native packages to install).
 
@@ -62,7 +80,7 @@ On first start the app creates:
 
 To start from scratch, stop the server and delete the `data/` folder.
 
-## Going live (real data)
+## Going live on your own server
 
 1. Deploy with `NODE_ENV=production`, `SEED_DEMO=false`, your own `ADMIN_EMAIL`, a strong `ADMIN_PASSWORD` and a `SESSION_SECRET`.
 2. Sign in as the super admin. Under **Admin → Accounts**, make your team admins.
@@ -76,11 +94,16 @@ Any Node host with a persistent disk works (Railway, Render, Fly.io or a VPS). P
 server.js     Express API: auth, hubs, events, registrations, scoring, admin
 db.js         SQLite schema and password hashing
 seed.js       First admin and sample data
-public/       Frontend (plain HTML, CSS and JS; no build step)
+firestore.rules         Firebase security rules (roles, privacy, counters)
+firestore.indexes.json  Firestore indexes
+public/       Frontend (plain HTML, CSS and JS)
   app.js      Single-page app (routing, screens, forms)
+  firebase-api.js     Backend on Firebase Auth + Firestore
+  firebase-config.js  Firebase project settings (public by design)
+  vendor/     Bundled Firebase SDK (Apache-2.0)
   i18n.js     Arabic and Turkish translations
   sound.js    Sound effects (Web Audio, no audio files)
-  local-api.js  In-browser backend used on GitHub Pages
+  local-api.js  Offline demo backend (used only when no Firebase config is present)
   img/        Al Sharq Youth logo and app icons
   flags/      Country flag SVGs from flag-icons (MIT, see flags/LICENSE)
 ```

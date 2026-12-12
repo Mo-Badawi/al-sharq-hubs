@@ -137,17 +137,22 @@ const flag = (c, cls = '') => {
 };
 const place = (city, country) => esc([city, countryName(country)].filter(Boolean).join(SETTINGS.lang === 'ar' ? '، ' : ', '));
 
-// ---------- API: Node server, or in-browser backend on static hosting ----------
-let LOCAL_MODE = false;
+// ---------- API: Node server, Firebase, or the in-browser demo backend ----------
+let LOCAL_MODE = false, FIREBASE_MODE = false;
 async function detectMode() {
+  let server = false;
   try {
     const r = await fetch('api/me', { credentials: 'same-origin' });
-    LOCAL_MODE = !(r.ok && (r.headers.get('content-type') || '').includes('json'));
-  } catch { LOCAL_MODE = true; }
+    server = r.ok && (r.headers.get('content-type') || '').includes('json');
+  } catch { server = false; }
+  if (server) return;
+  if (window.FirebaseAPI) { FIREBASE_MODE = true; await window.FirebaseAPI.init().catch(() => {}); }
+  else LOCAL_MODE = true;
 }
 async function api(path, opts = {}) {
-  if (LOCAL_MODE) {
-    try { return await window.LocalAPI.request(path, opts); } catch (err) { throw new Error(t(err.message)); }
+  if (FIREBASE_MODE || LOCAL_MODE) {
+    const backend = FIREBASE_MODE ? window.FirebaseAPI : window.LocalAPI;
+    try { return await backend.request(path, opts); } catch (err) { throw new Error(t(err.message)); }
   }
   const method = opts.method || 'GET';
   const res = await fetch('api' + path, {
@@ -377,6 +382,7 @@ routes.login = (_, query) => {
         <button type="button" class="btn outline sm" data-demo="coord">${ic('star')}${esc(t('Coordinator'))}</button>
         <button type="button" class="btn outline sm" data-demo="member">${ic('user')}${esc(t('Member'))}</button>
       </div></div>` : ''}
+    ${FIREBASE_MODE ? `<p class="small center"><a href="#" id="forgot">${esc(t('Forgot your password?'))}</a></p>` : ''}
     <p class="small muted center">${esc(t('New here?'))} <a href="#/signup?next=${encodeURIComponent(next)}">${esc(t('Create an account'))}</a></p>`);
   bindLangSwitch();
   const signIn = async (email, password, btn) => withBusy(btn, async () => {
@@ -394,6 +400,17 @@ routes.login = (_, query) => {
     signIn(f.email, f.password, e.submitter);
   };
   $$('[data-demo]').forEach(b => b.onclick = () => { const [em, pw] = LocalAPI.DEMO_ACCOUNTS[b.dataset.demo]; signIn(em, pw, b); });
+  $('#forgot')?.addEventListener('click', ev => {
+    ev.preventDefault();
+    modal(t('Reset your password'), `<form class="form" id="rpf"><p class="muted">${esc(t('Enter your email and we’ll send you a link to choose a new password.'))}</p>
+      <label>${esc(t('Email'))}<input name="email" type="email" required autocomplete="email" value="${esc($('#authForm [name=email]').value)}" /></label>
+      <div class="error" id="rpErr"></div><button class="btn block">${esc(t('Send reset link'))}</button></form>`, (box, close) => {
+      $('#rpf', box).onsubmit = e2 => { e2.preventDefault(); withBusy(e2.submitter, async () => {
+        try { await api('/auth/reset', { method: 'POST', body: formData(e2.target) }); close(); toast(t('If an account exists for this email, a reset link is on its way.'), 'info'); }
+        catch (err) { $('#rpErr', box).textContent = err.message; Sound.play('error'); }
+      }); };
+    });
+  });
 };
 routes.signup = (_, query) => {
   const next = query.get('next') || '#/';
@@ -423,6 +440,7 @@ routes.signup = (_, query) => {
         await loadMe(true);
         Sound.play('celebrate'); confetti(e.submitter);
         toast(t('Welcome to Al Sharq Hubs!'));
+        if (FIREBASE_MODE) setTimeout(() => toast(t('We sent you an email to verify your address.'), 'info'), 1200);
         location.hash = next;
       } catch (err) { $('#authErr').textContent = err.message; Sound.play('error'); }
     });
@@ -782,12 +800,20 @@ routes.profile = async () => {
       $('#rmAvatar')?.addEventListener('click', async () => { await api('/me', { method: 'PUT', body: { avatar: '' } }); await loadMe(); renderShell(); router({ quiet: true, tab: 'edit' }); });
     }
     if (tab === 'security') {
-      body.innerHTML = `<form class="card form" id="pwf"><h3>${esc(t('Change password'))}</h3>
+      body.innerHTML = `${FIREBASE_MODE ? `<div class="card verify-card"><h3>${esc(t('Email'))}</h3>
+          <p class="row">${esc(u.email)} ${u.email_verified ? pill(t('Verified'), 'ok', 'check') : pill(t('Not verified'), 'grey', 'clock')}</p>
+          ${u.email_verified ? '' : `<p class="muted small">${esc(t('Open the link we emailed you, then sign in again.'))}</p>
+          <div class="row end"><button type="button" class="btn outline sm" id="resendVerify">${ic('mail')}${esc(t('Resend verification email'))}</button></div>`}</div>` : ''}
+        <form class="card form" id="pwf"><h3>${esc(t('Change password'))}</h3>
         <label>${esc(t('Current password'))}<input name="current" type="password" required autocomplete="current-password" /></label>
         <label>${esc(t('New password'))}<input name="next" type="password" required minlength="8" autocomplete="new-password" /><span class="hint">${esc(t('At least 8 characters.'))}</span></label>
         <div class="error" id="pwErr"></div><div class="row end"><button class="btn">${esc(t('Update password'))}</button></div></form>
         <div class="card danger-zone"><h3>${esc(t('Delete account'))}</h3><p class="muted">${esc(t('This permanently deletes your account, memberships and registrations.'))}</p>
           <div class="row end"><button class="btn danger" id="delMe">${ic('trash')}${esc(t('Delete my account'))}</button></div></div>`;
+      $('#resendVerify')?.addEventListener('click', ev => withBusy(ev.currentTarget, async () => {
+        try { await api('/auth/verify', { method: 'POST' }); toast(t('Verification email sent.'), 'info'); }
+        catch (err) { toast(err.message, 'error'); }
+      }));
       $('#pwf').onsubmit = ev => { ev.preventDefault(); withBusy(ev.submitter, async () => {
         try { await api('/me/password', { method: 'PUT', body: formData(ev.target) }); ev.target.reset(); toast(t('Password updated')); }
         catch (err) { $('#pwErr').textContent = err.message; Sound.play('error'); }
@@ -893,7 +919,7 @@ routes.admin = async (_, query) => {
         <td><div class="row nowrap end"><button class="icon-btn" data-edit="${h.id}" aria-label="${esc(t('Edit'))}" title="${esc(t('Edit'))}">${ic('edit')}</button>
           <button class="icon-btn danger-text" data-del="${h.id}" data-name="${esc(h.name)}" aria-label="${esc(t('Delete'))}" title="${esc(t('Delete'))}">${ic('trash')}</button></div></td></tr>`).join('')
         || `<tr><td colspan="6">${empty(esc(t('No hubs match your search.')), 'search')}</td></tr>`;
-      body.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => hubForm(d.hubs.find(h => h.id === Number(b.dataset.edit))));
+      body.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => hubForm(d.hubs.find(h => String(h.id) === b.dataset.edit)));
       body.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
         if (!(await confirmDialog(t('Delete {name} with all its events and memberships? This cannot be undone.', { name: b.dataset.name }), { danger: true, confirmText: t('Delete hub') }))) return;
         await api('/admin/hubs/' + b.dataset.del, { method: 'DELETE' }); toast(t('Hub deleted')); router({ quiet: true });
@@ -938,7 +964,7 @@ routes.admin = async (_, query) => {
         <td>${u.id === ME.user.id || u.role === 'super_admin' ? '' : `<button class="icon-btn danger-text" data-udel="${u.id}" data-name="${esc(u.name)}" aria-label="${esc(t('Delete'))}">${ic('trash')}</button>`}</td></tr>`).join('')
         || `<tr><td colspan="5">${empty(esc(t('No accounts match.')), 'search')}</td></tr>`;
       body.querySelectorAll('[data-role]').forEach(s => s.onchange = async () => {
-        const u = users.find(x => x.id === Number(s.dataset.role)), prev = u.role, next = s.value;
+        const u = users.find(x => String(x.id) === s.dataset.role), prev = u.role, next = s.value;
         const big = ['admin', 'super_admin'].includes(next) || ['admin', 'super_admin'].includes(prev);
         if (big && !(await confirmDialog(t('Change {name}’s role from {a} to {b}?', { name: u.name, a: ROLE_LABEL(prev), b: ROLE_LABEL(next) }), { confirmText: t('Change role') }))) { s.value = prev; return; }
         try { await api('/admin/users/' + u.id, { method: 'PUT', body: { role: next } }); u.role = next; toast(t('Role updated')); draw(); }
@@ -970,7 +996,7 @@ function userPicker(container, { onPick, placeholder }) {
       res.hidden = false;
       res.innerHTML = list.length ? list.map(u => `<button type="button" class="picker-item" data-id="${u.id}">${avatar(u, 'sm')}<span><b>${esc(u.name)}</b><small class="muted">${esc(u.email)}</small></span></button>`).join('')
         : `<div class="picker-empty">${esc(t('No registered account found. They need to sign up first.'))}</div>`;
-      res.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { res.hidden = true; input.value = ''; onPick(list.find(u => u.id === Number(b.dataset.id))); });
+      res.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { res.hidden = true; input.value = ''; onPick(list.find(u => String(u.id) === b.dataset.id)); });
     }, 200);
   };
 }
@@ -1117,7 +1143,8 @@ async function router(opts = {}) {
 }
 window.addEventListener('hashchange', () => { Sound.play('nav'); router(); });
 async function loadMe(applyServerSettings = false) {
-  ME = await api('/me').catch(() => ({ user: null }));
+  ME = await api('/me').catch(err => { if (FIREBASE_MODE) toast(err.message, 'error'); return { user: null }; });
+  if (FIREBASE_MODE && ME.user?.verify_for_admin && !loadMe.nagged) { loadMe.nagged = true; toast(t('Verify your email to activate super admin access.'), 'info'); }
   if (applyServerSettings && ME.user?.settings) {
     SETTINGS = { ...SETTINGS, ...ME.user.settings };
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(SETTINGS)); applySettings();
