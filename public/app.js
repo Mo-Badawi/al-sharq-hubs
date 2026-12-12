@@ -112,7 +112,7 @@ const ICONS = {
 const ic = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 
 // ---------- countries & flags (SVGs from flag-icons, MIT) ----------
-const FLAG_CODES = 'ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl bm bn bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg eh er es et fi fj fk fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug um us uy uz va vc ve vg vi vn vu wf ws xk ye yt za zm zw'.split(' ');
+const FLAG_CODES = 'ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl bm bn bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg eh er es et fi fj fk fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug um us uy uz va vc ve vg vi vn vu wf ws xk ye yt za zm zw'.split(' ');
 const EN_REGION = new Intl.DisplayNames(['en'], { type: 'region' });
 const COUNTRY_CODE = (() => {
   const map = {};
@@ -124,10 +124,14 @@ const COUNTRY_CODE = (() => {
   return map;
 })();
 const flagCode = c => COUNTRY_CODE[String(c || '').trim().toLowerCase()];
-const COUNTRY_LIST = [...new Set(FLAG_CODES.map(c => { try { return EN_REGION.of(c.toUpperCase()); } catch { return null; } }))]
+// Names we show instead of the browser's default (e.g. "Palestinian Territories").
+const NAME_OVERRIDES = { ps: { en: 'Palestine', ar: 'فلسطين', tr: 'Filistin' } };
+const regionName = code => NAME_OVERRIDES[code]?.en || EN_REGION.of(code.toUpperCase());
+const COUNTRY_LIST = [...new Set(FLAG_CODES.map(c => { try { return regionName(c); } catch { return null; } }))]
   .filter(n => n && n.length > 2).sort();
 function countryName(c) {
   const code = flagCode(c);
+  if (code && NAME_OVERRIDES[code]) return NAME_OVERRIDES[code][SETTINGS.lang] || NAME_OVERRIDES[code].en;
   if (!code || SETTINGS.lang === 'en') return c || '';
   try { return new Intl.DisplayNames([SETTINGS.lang], { type: 'region' }).of(code.toUpperCase()) || c; } catch { return c; }
 }
