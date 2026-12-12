@@ -15,8 +15,18 @@ const FLAGS = { Qatar: '🇶🇦', 'Türkiye': '🇹🇷', Turkey: '🇹🇷', J
   Indonesia: '🇮🇩', Germany: '🇩🇪', France: '🇫🇷', 'United States': '🇺🇸', Canada: '🇨🇦', Netherlands: '🇳🇱', Sweden: '🇸🇪', Belgium: '🇧🇪', Bosnia: '🇧🇦' };
 const flag = c => FLAGS[c] || '🌍';
 
+// Server mode (npm start) talks to the Node API. On static hosting such as GitHub Pages
+// there is no server, so the in-browser backend in local-api.js is used instead.
+let LOCAL_MODE = false;
+async function detectMode() {
+  try {
+    const r = await fetch('api/stats', { credentials: 'same-origin' });
+    LOCAL_MODE = !(r.ok && (r.headers.get('content-type') || '').includes('json'));
+  } catch { LOCAL_MODE = true; }
+}
 async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, {
+  if (LOCAL_MODE) return window.LocalAPI.request(path, opts);
+  const res = await fetch('api' + path, {
     method: opts.method || 'GET', headers: opts.body ? { 'Content-Type': 'application/json' } : {},
     body: opts.body ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin',
   });
@@ -99,7 +109,7 @@ const routes = {
           <div class="stat"><b>${stats.upcoming}</b><span>Upcoming events</span></div>
         </div>
       </div>
-      <div class="lockup hero-logo"><img src="/img/logo-ar-white.png" alt="Al Sharq" /><span>AL SHARQ HUBS</span></div>
+      <div class="lockup hero-logo"><img src="img/logo-ar-white.png" alt="Al Sharq" /><span>AL SHARQ HUBS</span></div>
     </div></section>
 
     <section class="section"><div class="section-head"><h2>Explore by country</h2></div>
@@ -366,7 +376,7 @@ const routes = {
 function authPage(mode, query) {
   const next = query.get('next') || '#/';
   const signup = mode === 'signup';
-  app.innerHTML = `<div class="auth-wrap"><div class="logo-box"><div class="lockup"><img src="/img/logo-ar-white.png" alt="Al Sharq" /><span>AL SHARQ HUBS</span></div></div>
+  app.innerHTML = `<div class="auth-wrap"><div class="logo-box"><div class="lockup"><img src="img/logo-ar-white.png" alt="Al Sharq" /><span>AL SHARQ HUBS</span></div></div>
     <div class="card"><h2>${signup ? 'Create your account' : 'Welcome back'}</h2>
     <p class="muted small">${signup ? 'Join as a guest to register for events and request to join a hub.' : 'Sign in to register for events and follow your hubs.'}</p>
     <form class="form" id="authForm">
@@ -376,6 +386,8 @@ function authPage(mode, query) {
       <label>Password<input name="password" type="password" required minlength="6" autocomplete="${signup ? 'new-password' : 'current-password'}" /></label>
       <div class="error" id="authErr"></div>
       <button class="btn">${signup ? 'Create account' : 'Sign in'}</button>
+      ${LOCAL_MODE && !signup ? `<p class="notice small" style="margin:0">Demo admin: <b>${LocalAPI.DEMO_ADMIN.email}</b> / <b>${LocalAPI.DEMO_ADMIN.password}</b><br/>
+        Demo coordinator: <b>coordinator1@demo.alsharq.org</b> / <b>demo1234</b></p>` : ''}
       <p class="small muted" style="margin:0;text-align:center">${signup ? 'Already have an account?' : 'New here?'}
         <a href="#/${signup ? 'login' : 'signup'}?next=${encodeURIComponent(next)}">${signup ? 'Sign in' : 'Create an account'}</a></p>
     </form></div></div>`;
@@ -451,8 +463,16 @@ window.addEventListener('hashchange', router);
 
 (async () => {
   const splash = document.createElement('div');
-  splash.className = 'splash'; splash.innerHTML = '<div class="lockup"><img src="/img/logo-ar-white.png" alt="Al Sharq" /><span>AL SHARQ HUBS</span></div>';
+  splash.className = 'splash'; splash.innerHTML = '<div class="lockup"><img src="img/logo-ar-white.png" alt="Al Sharq" /><span>AL SHARQ HUBS</span></div>';
   document.body.appendChild(splash);
+  await detectMode();
+  if (LOCAL_MODE) {
+    const bar = document.createElement('div');
+    bar.className = 'demo-bar';
+    bar.innerHTML = 'Demo version: your sign-ups and registrations are saved on this device only. <button id="resetDemo">Reset demo</button>';
+    document.body.insertBefore(bar, document.querySelector('main'));
+    bar.querySelector('#resetDemo').onclick = () => { if (confirm('Reset all demo data on this device?')) { LocalAPI.reset(); location.hash = '#/'; location.reload(); } };
+  }
   try { ME = await api('/me'); } catch { ME = { user: null }; }
   await router();
   setTimeout(() => { splash.style.opacity = 0; setTimeout(() => splash.remove(), 400); }, 500);

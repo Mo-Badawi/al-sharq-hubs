@@ -195,3 +195,6 @@ tr:last-child td { border-bottom: 0; }
 .loading { text-align: center; padding: 60px; color: var(--muted); }
 .splash { position: fixed; inset: 0; background: var(--maroon); display: grid; place-items: center; z-index: 100; transition: opacity .4s; }
 .splash .lockup { width: 220px; }
+
+.demo-bar { background: #FBF3DC; color: #5E4708; font-size: .85rem; text-align: center; padding: 8px 16px; border-bottom: 1px solid #EFDFAE; }
+.demo-bar button { background: none; border: 1px solid #C9A227; color: #5E4708; border-radius: 999px; padding: 2px 10px; margin-left: 8px; font: inherit; cursor: pointer; }

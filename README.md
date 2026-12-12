@@ -15,6 +15,12 @@ Member lists are private. Only admins and that hub's coordinator can see them. E
 
 **Activity score (leaderboard):** a hub gets **10 points for every event it has held**, plus **1 point for every person who attended** a past event. Upcoming events add points once they have happened, so nobody can climb the ranking by posting events that never take place. You can change both values at the top of `server.js`.
 
+## Live demo
+
+**https://mo-badawi.github.io/al-sharq-hubs/**
+
+GitHub Pages can only host static files, so this version runs its backend in the browser (`public/local-api.js`) with sample data. Everything works, but each visitor's sign-ups, registrations and edits are saved **on their own device only**, so people don't see each other's data. Demo logins are shown on the sign-in page. For the real, shared app, run the Node server below on a host such as Render or Railway. The same frontend switches to it automatically.
+
 ## Run it
 
 Requires **Node.js 22.5 or newer** (it uses Node's built-in SQLite, so there are no native packages to install).
@@ -55,5 +61,6 @@ server.js     Express API: auth, hubs, events, registrations, scoring, admin
 db.js         SQLite schema and password hashing
 seed.js       First admin and sample data
 public/       Frontend (plain HTML, CSS and JS; no build step)
+  local-api.js  In-browser backend used on GitHub Pages
   img/        Al Sharq logo mark and app icons
 ```
