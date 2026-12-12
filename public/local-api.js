@@ -3,24 +3,52 @@
  * Data is stored in this browser's localStorage: it is per-device, not shared.
  * When the app is served by `npm start`, this file is not used. */
 (function () {
-  const KEY = 'alsharq-hubs-db-v1', SESSION = 'alsharq-hubs-session';
+  const KEY = 'alsharq-hubs-db-v2', SESSION = 'alsharq-hubs-session';
   const POINTS_PER_EVENT = 10, POINTS_PER_ATTENDEE = 1;
-  const DEMO_ADMIN = { email: 'admin@alsharq.org', password: 'ChangeMe123!' };
+  const ROLES = ['super_admin', 'admin', 'coordinator', 'user'];
+  const DEMO_ACCOUNTS = {
+    super: ['admin@alsharq.org', 'ChangeMe123!'],
+    admin: ['admin2@demo.alsharq.org', 'demo1234'],
+    coord: ['coordinator1@demo.alsharq.org', 'demo1234'],
+    member: ['member1_2@demo.alsharq.org', 'demo1234'],
+  };
 
   const sqlNow = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
   const toSql = d => new Date(d).toISOString().slice(0, 19).replace('T', ' ');
   const str = (v, max = 2000) => (v == null ? null : String(v).trim().slice(0, max) || null);
+  const hex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, '0')).join('');
 
   async function hash(pw, salt) {
-    salt = salt || Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+    salt = salt || hex(12);
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + ':' + pw));
     return salt + ':' + Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
   }
   const verify = async (pw, stored) => (await hash(pw, stored.split(':')[0])) === stored;
 
+  class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+  const fail = (s, m) => { throw new HttpError(s, m); };
+
+  function imageData(v, maxBytes) {
+    if (v == null || v === '') return null;
+    const m = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/.exec(String(v));
+    if (!m) fail(400, 'Unsupported image format.');
+    if (m[2].length * 0.75 > maxBytes) fail(400, 'Image is too large.');
+    return String(v);
+  }
+  function safeLink(v) {
+    const s = str(v, 500);
+    if (!s) return null;
+    let u; try { u = new URL(s); } catch { fail(400, 'Please enter a valid link.'); }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') fail(400, 'Links must start with http:// or https://');
+    return u.toString();
+  }
+
   // ---------- storage ----------
   let db = null;
-  const save = () => localStorage.setItem(KEY, JSON.stringify(db));
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(db)); }
+    catch { fail(507, 'This device’s demo storage is full. Use a smaller image or reset the demo.'); }
+  }
   async function load() {
     if (db) return db;
     try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
@@ -33,10 +61,12 @@
     db = { seq: {}, users: [], hubs: [], memberships: [], events: [], registrations: [] };
     const pw = await hash('demo1234');
     const addUser = (name, email, country, role = 'user', ph = pw) => {
-      const u = { id: nextId('users'), name, email, phone: '+000 0000 0000', country, password_hash: ph, role, created_at: sqlNow() };
+      const u = { id: nextId('users'), name, email, phone: '+000 0000 0000', country, city: null, bio: null, avatar: null, settings: null,
+        password_hash: ph, role, created_at: sqlNow() };
       db.users.push(u); return u.id;
     };
-    addUser('Al Sharq Admin', DEMO_ADMIN.email, null, 'admin', await hash(DEMO_ADMIN.password));
+    addUser('Super Admin', DEMO_ACCOUNTS.super[0], null, 'super_admin', await hash(DEMO_ACCOUNTS.super[1]));
+    addUser('Hub Admin', DEMO_ACCOUNTS.admin[0], 'Qatar', 'admin');
     const hubs = [
       ['Doha Hub', 'Qatar', 'Doha', 'The founding hub — leadership circles, policy dialogues and community volunteering across Doha.', '@alsharq.doha', 'Coordinator Doha'],
       ['Istanbul Hub', 'Türkiye', 'Istanbul', 'Students and young professionals in Istanbul running reading clubs, workshops and city meetups.', '@alsharq.istanbul', 'Coordinator Istanbul'],
@@ -48,6 +78,7 @@
     const kinds = [['Leadership Workshop', 'Workshop'], ['Book Club: Modern Arab Thought', 'Reading Club'], ['Policy Simulation', 'Simulation'],
       ['Community Volunteering Day', 'Volunteering'], ['Networking Evening', 'Networking'], ['Panel: Youth & the Future of the Region', 'Panel'],
       ['Debate Night', 'Debate'], ['Career Talk with Alumni', 'Talk']];
+    const links = ['https://meet.google.com/', 'https://zoom.us/', null];
     const day = 864e5, now = Date.now();
     hubs.forEach(([name, country, city, description, instagram, coordName], hi) => {
       const coordId = addUser(coordName, `coordinator${hi + 1}@demo.alsharq.org`, country, 'coordinator');
@@ -66,7 +97,9 @@
         d.setUTCHours(15 + (e % 3), 0, 0, 0);
         const evId = nextId('events');
         db.events.push({ id: evId, hub_id: hubId, title, category, description: `${title} organised by the ${name}. Open to everyone interested — come meet the community!`,
-          location: `${city} — venue shared after registration`, starts_at: toSql(d), capacity: e % 3 === 0 ? 30 : null, members_only: 0, created_by: coordId, created_at: sqlNow() });
+          location: `${city} — venue shared after registration`, attend_link: links[e % 3], poster: null,
+          starts_at: toSql(d), ends_at: toSql(d.getTime() + 2 * 36e5), capacity: e % 3 === 0 ? 30 : null, members_only: 0,
+          created_by: coordId, created_at: sqlNow() });
         memberIds.slice(1, (e % memberIds.length) + 1).forEach(uid => db.registrations.push({ event_id: evId, user_id: uid, created_at: sqlNow() }));
       }
     });
@@ -76,12 +109,17 @@
   // ---------- helpers mirroring server.js ----------
   const user = id => db.users.find(u => u.id === id);
   const hubById = id => db.hubs.find(h => h.id === id);
-  const publicUser = u => u && ({ id: u.id, name: u.name, email: u.email, phone: u.phone, country: u.country, role: u.role });
-  const me = () => { const id = Number(localStorage.getItem(SESSION)); return id ? publicUser(user(id)) || null : null; };
+  const me = () => { const id = Number(localStorage.getItem(SESSION)); return id ? user(id) || null : null; };
+  const isAdmin = u => !!u && (u.role === 'admin' || u.role === 'super_admin');
+  const isSuper = u => !!u && u.role === 'super_admin';
   const isPast = e => e.starts_at <= sqlNow();
-  const canManage = (u, hubId) => !!u && (u.role === 'admin' || hubById(hubId)?.coordinator_id === u.id);
+  const canManage = (u, hubId) => !!u && (isAdmin(u) || hubById(hubId)?.coordinator_id === u.id);
   const regCount = evId => db.registrations.filter(r => r.event_id === evId).length;
-  const eventRow = e => { const h = hubById(e.hub_id); return { ...e, hub_name: h.name, country: h.country, city: h.city, registered_count: regCount(e.id) }; };
+  const card = u => u && { id: u.id, name: u.name, email: u.email, phone: u.phone, country: u.country, avatar_url: u.avatar || null };
+  const eventRow = e => {
+    const h = hubById(e.hub_id), { poster, ...rest } = e;
+    return { ...rest, poster_url: poster || null, hub_name: h.name, country: h.country, city: h.city, registered_count: regCount(e.id) };
+  };
   function hubScores() {
     return db.hubs.map(h => {
       const evs = db.events.filter(e => e.hub_id === h.id), past = evs.filter(isPast);
@@ -90,53 +128,97 @@
       return { id: h.id, name: h.name, country: h.country, city: h.city, events_count: evs.length, past_events: past.length, attendees,
         members_count: db.memberships.filter(m => m.hub_id === h.id && m.status === 'approved').length,
         score: past.length * POINTS_PER_EVENT + attendees * POINTS_PER_ATTENDEE };
-    }).sort((a, b) => b.score - a.score).map((h, i) => ({ ...h, rank: i + 1 }));
+    }).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name)).map((h, i) => ({ ...h, rank: i + 1 }));
   }
-  const upcomingFor = hubId => db.events.filter(e => e.hub_id === hubId && !isPast(e)).length;
-
-  class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
-  const fail = (s, m) => { throw new HttpError(s, m); };
   const needAuth = u => u || fail(401, 'Please sign in first.');
-  const needAdmin = u => (u?.role === 'admin' ? u : fail(403, 'Admins only.'));
+  const needAdmin = u => (isAdmin(u) ? u : fail(403, 'Admins only.'));
+  const needSuper = u => (isSuper(u) ? u : fail(403, 'Super admins only.'));
 
-  function eventFields(b) {
-    const title = str(b.title, 150), starts = str(b.starts_at, 30);
-    if (!title || !starts || isNaN(new Date(starts))) fail(400, 'Title and a valid date/time are required.');
-    return { title, description: str(b.description, 4000), category: str(b.category, 50), location: str(b.location, 200),
-      starts_at: toSql(starts), capacity: b.capacity ? Math.max(1, parseInt(b.capacity, 10) || 0) || null : null, members_only: b.members_only ? 1 : 0 };
+  const SETTINGS_ALLOWED = { lang: ['en', 'ar', 'tr'], theme: ['light', 'dark', 'system'], cb: ['off', 'rg', 'by'] };
+  function cleanSettings(s) {
+    if (!s || typeof s !== 'object') return null;
+    const out = {};
+    for (const [k, vals] of Object.entries(SETTINGS_ALLOWED)) if (vals.includes(s[k])) out[k] = s[k];
+    for (const k of ['sound', 'motion']) if (typeof s[k] === 'boolean') out[k] = s[k];
+    return out;
+  }
+  function eventFields(b, existingPoster) {
+    const title = str(b.title, 150), starts = str(b.starts_at, 40), ends = str(b.ends_at, 40);
+    if (!title || !starts || isNaN(new Date(starts))) fail(400, 'Title and a valid start date/time are required.');
+    if (ends && (isNaN(new Date(ends)) || new Date(ends) < new Date(starts))) fail(400, 'The end time must be after the start time.');
+    return { title, description: str(b.description, 5000), category: str(b.category, 50), location: str(b.location, 200),
+      attend_link: safeLink(b.attend_link), poster: b.poster === undefined ? existingPoster ?? null : imageData(b.poster, 1.5 * 1024 * 1024),
+      starts_at: toSql(starts), ends_at: ends ? toSql(ends) : null,
+      capacity: b.capacity ? Math.max(1, parseInt(b.capacity, 10) || 0) || null : null, members_only: b.members_only ? 1 : 0 };
   }
   function hubFields(b) {
     const name = str(b.name, 120), country = str(b.country, 80);
     if (!name || !country) fail(400, 'Hub name and country are required.');
-    return { name, country, city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100),
-      coordinator_id: b.coordinator_id ? Number(b.coordinator_id) : null };
+    const coordinator_id = b.coordinator_id ? Number(b.coordinator_id) : null;
+    if (coordinator_id && !user(coordinator_id)) fail(400, 'The selected coordinator does not exist.');
+    return { name, country, city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100), coordinator_id };
   }
   const promote = uid => { const u = uid && user(uid); if (u && u.role === 'user') u.role = 'coordinator'; };
+  function deleteUser(id) {
+    db.users = db.users.filter(x => x.id !== id); db.memberships = db.memberships.filter(m => m.user_id !== id);
+    db.registrations = db.registrations.filter(r => r.user_id !== id);
+    db.hubs.forEach(h => { if (h.coordinator_id === id) h.coordinator_id = null; });
+  }
 
-  // ---------- routes ----------
+  // ---------- routes: [method, pattern, handler(query, body, params, me), public?] ----------
   const routes = [
     ['POST', /^\/auth\/signup$/, async (_, b) => {
       const name = str(b.name, 100), email = str(b.email, 200)?.toLowerCase(), password = String(b.password || '');
       if (!name || !email || !/^\S+@\S+\.\S+$/.test(email)) fail(400, 'Name and a valid email are required.');
-      if (password.length < 6) fail(400, 'Password must be at least 6 characters.');
+      if (password.length < 8) fail(400, 'Password must be at least 8 characters.');
       if (db.users.some(u => u.email === email)) fail(409, 'An account with this email already exists.');
       const id = nextId('users');
-      db.users.push({ id, name, email, phone: str(b.phone, 40), country: str(b.country, 80), password_hash: await hash(password), role: 'user', created_at: sqlNow() });
+      db.users.push({ id, name, email, phone: str(b.phone, 40), country: str(b.country, 80), city: null, bio: null, avatar: null,
+        settings: cleanSettings(b.settings), password_hash: await hash(password), role: 'user', created_at: sqlNow() });
       localStorage.setItem(SESSION, id); return { ok: true };
-    }],
+    }, true],
     ['POST', /^\/auth\/login$/, async (_, b) => {
       const u = db.users.find(x => x.email === String(b.email || '').trim().toLowerCase());
       if (!u || !(await verify(String(b.password || ''), u.password_hash))) fail(401, 'Wrong email or password.');
       localStorage.setItem(SESSION, u.id); return { ok: true };
-    }],
-    ['POST', /^\/auth\/logout$/, () => { localStorage.removeItem(SESSION); return { ok: true }; }],
-    ['GET', /^\/me$/, () => {
-      const u = me(); if (!u) return { user: null };
-      return { user: u,
-        memberships: db.memberships.filter(m => m.user_id === u.id).map(m => { const h = hubById(m.hub_id); return { status: m.status, id: h.id, name: h.name, country: h.country }; }),
-        coordinating: db.hubs.filter(h => h.coordinator_id === u.id).map(h => ({ id: h.id, name: h.name, country: h.country })),
+    }, true],
+    ['POST', /^\/auth\/logout$/, () => { localStorage.removeItem(SESSION); return { ok: true }; }, true],
+    ['GET', /^\/me$/, (q, b, p, u) => {
+      if (!u) return { user: null };
+      return {
+        user: { id: u.id, name: u.name, email: u.email, phone: u.phone, country: u.country, city: u.city, bio: u.bio, role: u.role,
+          settings: u.settings, created_at: u.created_at, avatar_url: u.avatar || null },
+        memberships: db.memberships.filter(m => m.user_id === u.id).map(m => { const h = hubById(m.hub_id); return { status: m.status, id: h.id, name: h.name, country: h.country, city: h.city }; }),
+        coordinating: db.hubs.filter(h => h.coordinator_id === u.id).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city })),
         registrations: db.registrations.filter(r => r.user_id === u.id).map(r => eventRow(db.events.find(e => e.id === r.event_id)))
-          .sort((a, b) => a.starts_at.localeCompare(b.starts_at)) };
+          .sort((a, b) => a.starts_at.localeCompare(b.starts_at)),
+      };
+    }, true],
+    ['PUT', /^\/me$/, (q, b, p, u) => {
+      if (b.name !== undefined) { const n = str(b.name, 100); if (!n) fail(400, 'Name is required.'); u.name = n; }
+      for (const k of ['phone', 'country', 'city']) if (b[k] !== undefined) u[k] = str(b[k], 80);
+      if (b.bio !== undefined) u.bio = str(b.bio, 600);
+      if (b.avatar !== undefined) u.avatar = imageData(b.avatar, 300 * 1024);
+      if (b.settings !== undefined) u.settings = cleanSettings(b.settings);
+      return { ok: true };
+    }],
+    ['PUT', /^\/me\/password$/, async (q, b, p, u) => {
+      if (!(await verify(String(b.current || ''), u.password_hash))) fail(400, 'Your current password is not correct.');
+      if (String(b.next || '').length < 8) fail(400, 'Password must be at least 8 characters.');
+      u.password_hash = await hash(String(b.next)); return { ok: true };
+    }],
+    ['DELETE', /^\/me$/, async (q, b, p, u) => {
+      if (!(await verify(String(b.password || ''), u.password_hash))) fail(400, 'Your current password is not correct.');
+      if (u.role === 'super_admin' && db.users.filter(x => x.role === 'super_admin').length <= 1)
+        fail(400, 'You are the only super admin. Make someone else a super admin first.');
+      deleteUser(u.id); localStorage.removeItem(SESSION); return { ok: true };
+    }],
+    ['GET', /^\/users\/search$/, (q, b, p, u) => {
+      if (!isAdmin(u) && !db.hubs.some(h => h.coordinator_id === u.id)) fail(403, 'Not allowed.');
+      const s = String(q.get('q') || '').trim().toLowerCase();
+      if (s.length < 2) return [];
+      return db.users.filter(x => x.name.toLowerCase().includes(s) || x.email.includes(s))
+        .sort((a, b) => a.name.localeCompare(b.name)).slice(0, 8).map(card);
     }],
     ['GET', /^\/stats$/, () => ({ hubs: db.hubs.length, countries: new Set(db.hubs.map(h => h.country)).size,
       upcoming: db.events.filter(e => !isPast(e)).length, events: db.events.length })],
@@ -149,17 +231,16 @@
         .sort((a, b) => a.country.localeCompare(b.country) || a.name.localeCompare(b.name))
         .map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city, description: h.description, instagram: h.instagram,
           coordinator_name: user(h.coordinator_id)?.name || null, score: scores[h.id].score, rank: scores[h.id].rank,
-          events_count: scores[h.id].events_count, members_count: scores[h.id].members_count, upcoming: upcomingFor(h.id) }));
+          events_count: scores[h.id].events_count, members_count: scores[h.id].members_count,
+          upcoming: db.events.filter(e => e.hub_id === h.id && !isPast(e)).length }));
     }],
-    ['GET', /^\/hubs\/(\d+)$/, (q, b, [id]) => {
-      const h = hubById(id) || fail(404, 'Hub not found.'), u = me(), c = user(h.coordinator_id);
+    ['GET', /^\/hubs\/(\d+)$/, (q, b, [id], u) => {
+      const h = hubById(id) || fail(404, 'Hub not found.'), c = user(h.coordinator_id);
       const score = hubScores().find(s => s.id === id), manage = canManage(u, id);
-      const { coordinator_id, ...hub } = h;
-      return { hub, coordinator: c ? { id: c.id, name: c.name, email: c.email, phone: c.phone } : null, score, canManage: manage,
+      return { hub: { ...h }, coordinator: c ? card(c) : null, score, canManage: manage,
         events: db.events.filter(e => e.hub_id === id).map(eventRow).sort((a, b) => b.starts_at.localeCompare(a.starts_at)),
-        myMembership: u ? db.memberships.find(m => m.user_id === u.id && m.hub_id === id)?.status || null : null,
-        members: manage ? db.memberships.filter(m => m.hub_id === id).map(m => { const x = user(m.user_id);
-          return { id: x.id, name: x.name, email: x.email, phone: x.phone, country: x.country, status: m.status, created_at: m.created_at }; })
+        myMembership: db.memberships.find(m => m.user_id === u.id && m.hub_id === id)?.status || null,
+        members: manage ? db.memberships.filter(m => m.hub_id === id).map(m => ({ ...card(user(m.user_id)), status: m.status, created_at: m.created_at }))
           .sort((a, b) => b.status.localeCompare(a.status) || a.name.localeCompare(b.name)) : undefined,
         membersCount: score?.members_count || 0 };
     }],
@@ -169,20 +250,21 @@
       if (q.get('country')) list = list.filter(e => e.country === q.get('country'));
       if (q.get('hub')) list = list.filter(e => e.hub_id === Number(q.get('hub')));
       if (when !== 'all') list = list.filter(e => (when === 'past') === isPast(e));
-      list.sort((a, b) => (when === 'past' ? -1 : 1) * a.starts_at.localeCompare(b.starts_at));
-      return list.slice(0, 200);
+      return list.sort((a, b) => (when === 'past' ? -1 : 1) * a.starts_at.localeCompare(b.starts_at)).slice(0, 200);
     }],
-    ['GET', /^\/events\/(\d+)$/, (q, b, [id]) => {
-      const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.'), u = me(), manage = canManage(u, e.hub_id);
+    ['GET', /^\/events\/(\d+)$/, (q, b, [id], u) => {
+      const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.'), manage = canManage(u, e.hub_id);
+      const registered = db.registrations.some(r => r.event_id === id && r.user_id === u.id);
+      const ev = eventRow(e);
+      if (!registered && !manage) { ev.has_attend_link = !!ev.attend_link; ev.attend_link = null; }
       const c = user(hubById(e.hub_id).coordinator_id);
-      return { event: eventRow(e), registered: !!u && db.registrations.some(r => r.event_id === id && r.user_id === u.id), canManage: manage,
-        attendees: manage ? db.registrations.filter(r => r.event_id === id).map(r => { const x = user(r.user_id);
-          return { id: x.id, name: x.name, email: x.email, phone: x.phone, created_at: r.created_at }; }) : undefined,
-        coordinator: c ? { name: c.name, email: c.email } : null };
+      return { event: ev, registered, canManage: manage,
+        attendees: manage ? db.registrations.filter(r => r.event_id === id).map(r => ({ ...card(user(r.user_id)), created_at: r.created_at })) : undefined,
+        coordinator: c ? card(c) : null };
     }],
     ['GET', /^\/leaderboard$/, () => ({ rules: { perEvent: POINTS_PER_EVENT, perAttendee: POINTS_PER_ATTENDEE }, hubs: hubScores() })],
-    ['POST', /^\/events\/(\d+)\/register$/, (q, b, [id]) => {
-      const u = needAuth(me()), e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
+    ['POST', /^\/events\/(\d+)\/register$/, (q, b, [id], u) => {
+      const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
       if (isPast(e)) fail(400, 'This event has already happened.');
       if (e.members_only && !canManage(u, e.hub_id) && !db.memberships.some(m => m.user_id === u.id && m.hub_id === e.hub_id && m.status === 'approved'))
         fail(403, 'This event is for hub members only. Request to join the hub first.');
@@ -190,95 +272,88 @@
       if (!db.registrations.some(r => r.event_id === id && r.user_id === u.id)) db.registrations.push({ event_id: id, user_id: u.id, created_at: sqlNow() });
       return { ok: true };
     }],
-    ['DELETE', /^\/events\/(\d+)\/register$/, (q, b, [id]) => {
-      const u = needAuth(me()); db.registrations = db.registrations.filter(r => !(r.event_id === id && r.user_id === u.id)); return { ok: true };
+    ['DELETE', /^\/events\/(\d+)\/register$/, (q, b, [id], u) => {
+      db.registrations = db.registrations.filter(r => !(r.event_id === id && r.user_id === u.id)); return { ok: true };
     }],
-    ['POST', /^\/hubs\/(\d+)\/join$/, (q, b, [id]) => {
-      const u = needAuth(me()); hubById(id) || fail(404, 'Hub not found.');
+    ['POST', /^\/hubs\/(\d+)\/join$/, (q, b, [id], u) => {
+      hubById(id) || fail(404, 'Hub not found.');
       if (!db.memberships.some(m => m.user_id === u.id && m.hub_id === id)) db.memberships.push({ user_id: u.id, hub_id: id, status: 'pending', created_at: sqlNow() });
       return { ok: true };
     }],
-    ['DELETE', /^\/hubs\/(\d+)\/join$/, (q, b, [id]) => {
-      const u = needAuth(me()); db.memberships = db.memberships.filter(m => !(m.user_id === u.id && m.hub_id === id)); return { ok: true };
+    ['DELETE', /^\/hubs\/(\d+)\/join$/, (q, b, [id], u) => {
+      db.memberships = db.memberships.filter(m => !(m.user_id === u.id && m.hub_id === id)); return { ok: true };
     }],
-    ['POST', /^\/hubs\/(\d+)\/events$/, (q, b, [hubId]) => {
-      const u = needAuth(me());
+    ['POST', /^\/hubs\/(\d+)\/events$/, (q, b, [hubId], u) => {
+      hubById(hubId) || fail(404, 'Hub not found.');
       if (!canManage(u, hubId)) fail(403, 'Only this hub’s coordinator or an admin can add events.');
       const id = nextId('events'); db.events.push({ id, hub_id: hubId, ...eventFields(b), created_by: u.id, created_at: sqlNow() }); return { id };
     }],
-    ['PUT', /^\/events\/(\d+)$/, (q, b, [id]) => {
-      const u = needAuth(me()), e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
-      if (!canManage(u, e.hub_id)) fail(403, 'Not allowed.'); Object.assign(e, eventFields(b)); return { ok: true };
+    ['PUT', /^\/events\/(\d+)$/, (q, b, [id], u) => {
+      const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
+      if (!canManage(u, e.hub_id)) fail(403, 'Not allowed.'); Object.assign(e, eventFields(b, e.poster)); return { ok: true };
     }],
-    ['DELETE', /^\/events\/(\d+)$/, (q, b, [id]) => {
-      const u = needAuth(me()), e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
+    ['DELETE', /^\/events\/(\d+)$/, (q, b, [id], u) => {
+      const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
       if (!canManage(u, e.hub_id)) fail(403, 'Not allowed.');
       db.events = db.events.filter(x => x.id !== id); db.registrations = db.registrations.filter(r => r.event_id !== id); return { ok: true };
     }],
-    ['POST', /^\/hubs\/(\d+)\/members$/, async (q, b, [hubId]) => {
-      const u = needAuth(me()); hubById(hubId) || fail(404, 'Hub not found.');
+    ['POST', /^\/hubs\/(\d+)\/members$/, (q, b, [hubId], u) => {
+      hubById(hubId) || fail(404, 'Hub not found.');
       if (!canManage(u, hubId)) fail(403, 'Not allowed.');
-      const email = str(b.email, 200)?.toLowerCase(), name = str(b.name, 100);
-      if (!email || !/^\S+@\S+\.\S+$/.test(email)) fail(400, 'A valid email is required.');
-      let t = db.users.find(x => x.email === email), tempPassword = null;
-      if (!t) {
-        if (!name) fail(400, 'This email has no account yet: enter their name to create one.');
-        tempPassword = Array.from(crypto.getRandomValues(new Uint8Array(5)), x => x.toString(16).padStart(2, '0')).join('');
-        t = { id: nextId('users'), name, email, phone: str(b.phone, 40), country: str(b.country, 80), password_hash: await hash(tempPassword), role: 'user', created_at: sqlNow() };
-        db.users.push(t);
-      }
+      const t = user(Number(b.user_id)) || fail(404, 'This person needs to create an account first.');
       const m = db.memberships.find(x => x.user_id === t.id && x.hub_id === hubId);
       if (m) m.status = 'approved'; else db.memberships.push({ user_id: t.id, hub_id: hubId, status: 'approved', created_at: sqlNow() });
-      return { ok: true, created: !!tempPassword, tempPassword };
+      return { ok: true };
     }],
-    ['PUT', /^\/hubs\/(\d+)\/members\/(\d+)$/, (q, b, [hubId, uid]) => {
-      const u = needAuth(me()); if (!canManage(u, hubId)) fail(403, 'Not allowed.');
+    ['PUT', /^\/hubs\/(\d+)\/members\/(\d+)$/, (q, b, [hubId, uid], u) => {
+      if (!canManage(u, hubId)) fail(403, 'Not allowed.');
       if (b.status === 'approved') { const m = db.memberships.find(x => x.hub_id === hubId && x.user_id === uid); if (m) m.status = 'approved'; }
       else db.memberships = db.memberships.filter(x => !(x.hub_id === hubId && x.user_id === uid));
       return { ok: true };
     }],
-    ['GET', /^\/admin\/overview$/, () => {
-      needAdmin(me());
+    ['GET', /^\/admin\/overview$/, (q, b, p, u) => {
+      needAdmin(u);
       const scores = Object.fromEntries(hubScores().map(s => [s.id, s]));
       return {
-        users: [...db.users].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id).map(u => ({ ...publicUser(u), created_at: u.created_at,
-          hubs: db.memberships.filter(m => m.user_id === u.id).map(m => hubById(m.hub_id).name + (m.status === 'pending' ? ' (pending)' : '')).join(', ') || null,
-          registrations: db.registrations.filter(r => r.user_id === u.id).length })),
         hubs: [...db.hubs].sort((a, b) => a.country.localeCompare(b.country) || a.name.localeCompare(b.name))
           .map(h => ({ ...h, coordinator_name: user(h.coordinator_id)?.name || null, coordinator_email: user(h.coordinator_id)?.email || null, ...scores[h.id] })),
         pending: db.memberships.filter(m => m.status === 'pending').map(m => ({ user_id: m.user_id, name: user(m.user_id).name, email: user(m.user_id).email,
           hub_id: m.hub_id, hub_name: hubById(m.hub_id).name, created_at: m.created_at })),
-        totals: { users: db.users.length, members: db.memberships.filter(m => m.status === 'approved').length,
-          registrations: db.registrations.length, events: db.events.length },
+        totals: { users: db.users.length, admins: db.users.filter(isAdmin).length, members: db.memberships.filter(m => m.status === 'approved').length,
+          registrations: db.registrations.length, events: db.events.length, upcoming: db.events.filter(e => !isPast(e)).length },
       };
     }],
-    ['POST', /^\/admin\/hubs$/, (q, b) => {
-      needAdmin(me()); const f = hubFields(b), id = nextId('hubs');
-      db.hubs.push({ id, ...f, created_at: sqlNow() }); promote(f.coordinator_id); return { id };
+    ['GET', /^\/admin\/users$/, (q, b, p, u) => {
+      needSuper(u);
+      return [...db.users].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id).map(x => ({ ...card(x), role: x.role, created_at: x.created_at,
+        hubs: db.memberships.filter(m => m.user_id === x.id).map(m => hubById(m.hub_id).name + (m.status === 'pending' ? ' (pending)' : '')).join(', ') || null,
+        registrations: db.registrations.filter(r => r.user_id === x.id).length }));
     }],
-    ['PUT', /^\/admin\/hubs\/(\d+)$/, (q, b, [id]) => {
-      needAdmin(me()); const f = hubFields(b), h = hubById(id) || fail(404, 'Hub not found.');
+    ['POST', /^\/admin\/hubs$/, (q, b, p, u) => {
+      needAdmin(u); const f = hubFields(b), id = nextId('hubs');
+      db.hubs.push({ id, ...f, created_by: u.id, created_at: sqlNow() }); promote(f.coordinator_id); return { id };
+    }],
+    ['PUT', /^\/admin\/hubs\/(\d+)$/, (q, b, [id], u) => {
+      needAdmin(u); const f = hubFields(b), h = hubById(id) || fail(404, 'Hub not found.');
       Object.assign(h, f); promote(f.coordinator_id); return { ok: true };
     }],
-    ['DELETE', /^\/admin\/hubs\/(\d+)$/, (q, b, [id]) => {
-      needAdmin(me());
+    ['DELETE', /^\/admin\/hubs\/(\d+)$/, (q, b, [id], u) => {
+      needAdmin(u);
       const evIds = new Set(db.events.filter(e => e.hub_id === id).map(e => e.id));
       db.hubs = db.hubs.filter(h => h.id !== id); db.events = db.events.filter(e => e.hub_id !== id);
       db.registrations = db.registrations.filter(r => !evIds.has(r.event_id)); db.memberships = db.memberships.filter(m => m.hub_id !== id);
       return { ok: true };
     }],
-    ['PUT', /^\/admin\/users\/(\d+)$/, (q, b, [id]) => {
-      const u = needAdmin(me());
-      if (!['admin', 'coordinator', 'user'].includes(b.role)) fail(400, 'Invalid role.');
-      if (id === u.id && b.role !== 'admin') fail(400, 'You cannot remove your own admin role.');
-      const t = user(id); if (t) t.role = b.role; return { ok: true };
+    ['PUT', /^\/admin\/users\/(\d+)$/, (q, b, [id], u) => {
+      needSuper(u);
+      if (!ROLES.includes(b.role)) fail(400, 'Invalid role.');
+      if (id === u.id) fail(400, 'You cannot change your own role.');
+      const t = user(id) || fail(404, 'Account not found.'); t.role = b.role; return { ok: true };
     }],
-    ['DELETE', /^\/admin\/users\/(\d+)$/, (q, b, [id]) => {
-      const u = needAdmin(me()); if (id === u.id) fail(400, 'You cannot delete yourself.');
-      db.users = db.users.filter(x => x.id !== id); db.memberships = db.memberships.filter(m => m.user_id !== id);
-      db.registrations = db.registrations.filter(r => r.user_id !== id);
-      db.hubs.forEach(h => { if (h.coordinator_id === id) h.coordinator_id = null; });
-      return { ok: true };
+    ['DELETE', /^\/admin\/users\/(\d+)$/, (q, b, [id], u) => {
+      needSuper(u); if (id === u.id) fail(400, 'You cannot delete yourself.');
+      if (user(id)?.role === 'super_admin') fail(400, 'Remove super admin rights before deleting this account.');
+      deleteUser(id); return { ok: true };
     }],
   ];
 
@@ -286,14 +361,18 @@
     await load();
     const [p, qs] = path.split('?');
     const query = new URLSearchParams(qs || '');
-    for (const [m, re, fn] of routes) {
+    for (const [m, re, fn, isPublic] of routes) {
       const match = m === method && p.match(re);
       if (!match) continue;
+      const u = me();
+      if (!isPublic && !u) throw new Error('Please sign in first.');
+      const snapshot = method !== 'GET' ? JSON.stringify(db) : null;
       try {
-        const data = await fn(query, body || {}, match.slice(1).map(Number));
+        const data = await fn(query, body || {}, match.slice(1).map(Number), u);
         if (method !== 'GET') save();
         return JSON.parse(JSON.stringify(data ?? {}));
       } catch (err) {
+        if (snapshot) db = JSON.parse(snapshot); // roll back partial changes
         if (err instanceof HttpError) throw new Error(err.message);
         throw err;
       }
@@ -303,5 +382,5 @@
 
   function reset() { localStorage.removeItem(KEY); localStorage.removeItem(SESSION); db = null; }
 
-  window.LocalAPI = { request, reset, DEMO_ADMIN };
+  window.LocalAPI = { request, reset, DEMO_ACCOUNTS };
 })();

@@ -1,573 +1,1174 @@
-/* Al Sharq Hubs — single-page frontend (no build step). */
+/* Al Sharq Hubs: single-page frontend (no build step). */
+'use strict';
 const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const app = $('#app');
-let ME = null; // { user, memberships, coordinating, registrations }
+let ME = { user: null };
 
-// ---------- utils ----------
+// =====================================================================
+// Settings: language, theme, colour-blind mode, sound, motion
+// =====================================================================
+const SETTINGS_KEY = 'alsharq-hubs-settings';
+const browserLang = (navigator.language || 'en').slice(0, 2);
+const DEFAULT_SETTINGS = { lang: ['ar', 'tr'].includes(browserLang) ? browserLang : 'en', theme: 'system', cb: 'off', sound: true, motion: true };
+let SETTINGS = { ...DEFAULT_SETTINGS, ...safeJSON(localStorage.getItem(SETTINGS_KEY)) };
+function safeJSON(s) { try { return JSON.parse(s) || {}; } catch { return {}; } }
+
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+const reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
+function applySettings() {
+  const root = document.documentElement;
+  root.lang = SETTINGS.lang;
+  root.dir = SETTINGS.lang === 'ar' ? 'rtl' : 'ltr';
+  root.dataset.theme = SETTINGS.theme === 'system' ? (darkQuery.matches ? 'dark' : 'light') : SETTINGS.theme;
+  root.dataset.cb = SETTINGS.cb;
+  root.dataset.motion = SETTINGS.motion && !reducedQuery.matches ? 'on' : 'off';
+  $('meta[name=theme-color]')?.setAttribute('content', root.dataset.theme === 'dark' ? '#4F0C1C' : '#8D1935');
+  window.Sound?.setEnabled(SETTINGS.sound);
+}
+darkQuery.addEventListener('change', () => SETTINGS.theme === 'system' && applySettings());
+async function updateSettings(patch) {
+  const langChanged = patch.lang && patch.lang !== SETTINGS.lang;
+  SETTINGS = { ...SETTINGS, ...patch };
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(SETTINGS));
+  applySettings();
+  if (ME.user) api('/me', { method: 'PUT', body: { settings: SETTINGS } }).catch(() => {});
+  if (langChanged) { renderShell(); await router({ keepScroll: true, quiet: true }); }
+}
+const motionOn = () => document.documentElement.dataset.motion === 'on';
+applySettings();
+
+// =====================================================================
+// i18n
+// =====================================================================
+function t(key, vars) {
+  let s = (SETTINGS.lang !== 'en' && window.I18N?.[SETTINGS.lang]?.[key]) || key;
+  if (vars) s = s.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ''));
+  return s;
+}
+const count = (n, one, many) => t(n === 1 ? one : many, { n });
+const LOCALE = () => ({ ar: 'ar-u-nu-latn', tr: 'tr-TR', en: 'en-GB' })[SETTINGS.lang];
+const ROLE_LABEL = r => t({ super_admin: 'Super admin', admin: 'Admin', coordinator: 'Coordinator', user: 'Member' }[r] || r);
+
+// =====================================================================
+// Utilities
+// =====================================================================
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const toDate = s => new Date(String(s).replace(' ', 'T') + 'Z');
 const isPast = s => toDate(s) < new Date();
-const fmtDate = s => toDate(s).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-const initials = n => String(n || '?').split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
-// Country flags: SVG files in /flags (from the flag-icons project, MIT), named by ISO 3166 code.
-const FLAG_CODES = 'ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl bm bn bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck cl cm cn co cp cr cu cv cw cx cy cz de dg dj dk dm do dz ec ee eg eh er es et eu fi fj fk fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu ic id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pc pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug um un us uy uz va vc ve vg vi vn vu wf ws xk xx ye yt za zm zw'.split(' ');
+const fmt = (s, o) => toDate(s).toLocaleString(LOCALE(), o);
+const fmtDay = s => fmt(s, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const fmtTime = s => fmt(s, { hour: '2-digit', minute: '2-digit' });
+const fmtShort = s => fmt(s, { day: 'numeric', month: 'short', year: 'numeric' });
+const initials = n => String(n || '?').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
+const formData = form => Object.fromEntries(new FormData(form).entries());
+const isAdmin = () => ['admin', 'super_admin'].includes(ME.user?.role);
+const isSuper = () => ME.user?.role === 'super_admin';
+const toLocalInput = s => { const d = toDate(s); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); };
+
+// ---------- icons (stroke icons, 24×24) ----------
+const ICONS = {
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  calplus: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M12 13v6M9 16h6"/>',
+  trophy: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0zM17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  users: '<circle cx="9" cy="8" r="4"/><path d="M1 21a8 8 0 0 1 16 0M17 4a4 4 0 0 1 0 8M23 21a8 8 0 0 0-5-7.4"/>',
+  settings: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  edit: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/>',
+  pin: '<path d="M12 22s7-7.5 7-13a7 7 0 0 0-14 0c0 5.5 7 13 7 13z"/><circle cx="12" cy="9" r="2.5"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  link: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/>',
+  volume: '<path d="M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+  external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M22 6l-10 7L2 6"/>',
+  phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/>',
+  chevron: '<path d="M9 18l6-6-6-6"/>',
+  back: '<path d="M15 18l-6-6 6-6"/>',
+  sparkle: '<path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9z"/>',
+  camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  instagram: '<rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r=".6"/>',
+  star: '<path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/>',
+  menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/>',
+};
+const ic = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+
+// ---------- countries & flags (SVGs from flag-icons, MIT) ----------
+const FLAG_CODES = 'ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl bm bn bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg eh er es et fi fj fk fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug um us uy uz va vc ve vg vi vn vu wf ws xk ye yt za zm zw'.split(' ');
+const EN_REGION = new Intl.DisplayNames(['en'], { type: 'region' });
 const COUNTRY_CODE = (() => {
   const map = {};
-  const names = new Intl.DisplayNames(['en'], { type: 'region' });
-  for (const code of FLAG_CODES) {
-    try { const n = names.of(code.toUpperCase()); if (n && n.toUpperCase() !== code.toUpperCase()) map[n.toLowerCase()] = code; } catch {}
-  }
-  // Common alternative spellings
-  Object.assign(map, { 'turkey': 'tr', 'türkiye': 'tr', 'turkiye': 'tr', 'uk': 'gb', 'england': 'gb', 'great britain': 'gb', 'britain': 'gb',
-    'usa': 'us', 'united states of america': 'us', 'america': 'us', 'uae': 'ae', 'emirates': 'ae', 'ksa': 'sa', 'palestine': 'ps',
-    'palestinian territories': 'ps', 'bosnia': 'ba', 'bosnia and herzegovina': 'ba', 'syria': 'sy', 'russia': 'ru', 'south korea': 'kr',
-    'czech republic': 'cz', 'holland': 'nl', 'ivory coast': 'ci', 'côte d’ivoire': 'ci', 'congo': 'cg', 'macedonia': 'mk' });
+  for (const code of FLAG_CODES) { try { const n = EN_REGION.of(code.toUpperCase()); if (n) map[n.toLowerCase()] = code; } catch { /* unknown */ } }
+  Object.assign(map, { turkey: 'tr', 'türkiye': 'tr', turkiye: 'tr', uk: 'gb', england: 'gb', 'great britain': 'gb', britain: 'gb',
+    usa: 'us', 'united states of america': 'us', america: 'us', uae: 'ae', emirates: 'ae', ksa: 'sa', palestine: 'ps',
+    'palestinian territories': 'ps', bosnia: 'ba', 'bosnia and herzegovina': 'ba', syria: 'sy', russia: 'ru', 'south korea': 'kr',
+    'czech republic': 'cz', holland: 'nl', 'ivory coast': 'ci', macedonia: 'mk', kosovo: 'xk' });
   return map;
 })();
-const COUNTRY_NAMES = [...new Set(FLAG_CODES.map(c => { try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(c.toUpperCase()); } catch { return null; } })
-  .filter(n => n && n.length > 2))].sort();
 const flagCode = c => COUNTRY_CODE[String(c || '').trim().toLowerCase()];
+const COUNTRY_LIST = [...new Set(FLAG_CODES.map(c => { try { return EN_REGION.of(c.toUpperCase()); } catch { return null; } }))]
+  .filter(n => n && n.length > 2).sort();
+function countryName(c) {
+  const code = flagCode(c);
+  if (!code || SETTINGS.lang === 'en') return c || '';
+  try { return new Intl.DisplayNames([SETTINGS.lang], { type: 'region' }).of(code.toUpperCase()) || c; } catch { return c; }
+}
 const flag = (c, cls = '') => {
   const code = flagCode(c);
-  return code ? `<img class="flag-img ${cls}" src="flags/${code}.svg" alt="" loading="lazy" />` : '<span class="flag-img none">🌍</span>';
+  return code ? `<img class="flag-img ${cls}" src="flags/${code}.svg" alt="" loading="lazy" />` : `<span class="flag-img none ${cls}">${ic('globe')}</span>`;
 };
+const place = (city, country) => esc([city, countryName(country)].filter(Boolean).join(SETTINGS.lang === 'ar' ? '، ' : ', '));
 
-// Server mode (npm start) talks to the Node API. On static hosting such as GitHub Pages
-// there is no server, so the in-browser backend in local-api.js is used instead.
+// ---------- API: Node server, or in-browser backend on static hosting ----------
 let LOCAL_MODE = false;
 async function detectMode() {
   try {
-    const r = await fetch('api/stats', { credentials: 'same-origin' });
+    const r = await fetch('api/me', { credentials: 'same-origin' });
     LOCAL_MODE = !(r.ok && (r.headers.get('content-type') || '').includes('json'));
   } catch { LOCAL_MODE = true; }
 }
 async function api(path, opts = {}) {
-  if (LOCAL_MODE) return window.LocalAPI.request(path, opts);
+  if (LOCAL_MODE) {
+    try { return await window.LocalAPI.request(path, opts); } catch (err) { throw new Error(t(err.message)); }
+  }
+  const method = opts.method || 'GET';
   const res = await fetch('api' + path, {
-    method: opts.method || 'GET', headers: opts.body ? { 'Content-Type': 'application/json' } : {},
-    body: opts.body ? JSON.stringify(opts.body) : undefined, credentials: 'same-origin',
+    method, credentials: 'same-origin',
+    headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
+    body: method === 'GET' ? undefined : JSON.stringify(opts.body || {}),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Something went wrong.');
+  if (res.status === 401 && path !== '/auth/login' && ME.user) { ME = { user: null }; renderShell(); router(); }
+  if (!res.ok) throw new Error(t(data.error || 'Something went wrong.'));
   return data;
 }
-function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.hidden = false;
-  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 2800);
+
+// ---------- feedback: toasts, dialogs ----------
+function toast(msg, type = 'ok') {
+  const box = $('#toasts');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  el.innerHTML = `${ic(type === 'error' ? 'alert' : type === 'info' ? 'info' : 'check')}<span>${esc(msg)}</span>`;
+  box.appendChild(el);
+  Sound.play(type === 'error' ? 'error' : type === 'info' ? 'tap' : 'success');
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, 3200);
 }
-function modal(title, html, onMount) {
+function modal(title, html, onMount, { wide = false } = {}) {
   const m = $('#modal');
-  m.innerHTML = `<div class="modal-box" role="dialog" aria-modal="true"><div class="head"><h2>${esc(title)}</h2><button class="x" aria-label="Close">×</button></div>${html}</div>`;
+  const lastFocus = document.activeElement;
+  m.innerHTML = `<div class="modal-box ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head"><h2 id="modalTitle">${esc(title)}</h2><button class="icon-btn x" aria-label="${esc(t('Close'))}">${ic('x')}</button></div>
+    <div class="modal-body">${html}</div></div>`;
   m.hidden = false;
-  const close = () => { m.hidden = true; m.innerHTML = ''; };
+  document.body.classList.add('modal-open');
+  Sound.play('open');
+  const close = () => {
+    m.hidden = true; m.innerHTML = ''; document.body.classList.remove('modal-open');
+    document.removeEventListener('keydown', onKey); lastFocus?.focus?.(); Sound.play('close');
+  };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
   $('.x', m).onclick = close;
   m.onclick = e => { if (e.target === m) close(); };
-  onMount?.($('.modal-box', m), close);
+  const box = $('.modal-box', m);
+  onMount?.(box, close);
+  setTimeout(() => (box.querySelector('input:not([type=hidden]),select,textarea,button.btn') || box).focus(), 30);
+  return close;
 }
-const formData = form => Object.fromEntries(new FormData(form).entries());
-const isAdmin = () => ME?.user?.role === 'admin';
-async function refreshMe() { ME = await api('/me'); renderNav(); }
-
-// ---------- nav ----------
-function renderNav() {
-  const r = location.hash.split('/')[1] || '';
-  const links = [['', 'Explore', '🧭'], ['events', 'Events', '📅'], ['leaderboard', 'Leaderboard', '🏆']];
-  if (isAdmin()) links.push(['admin', 'Admin', '🛡️']);
-  const userLinks = ME?.user
-    ? `<a href="#/me" class="${r === 'me' ? 'active' : ''}">My space</a><button id="logoutBtn">Sign out</button>`
-    : `<a href="#/login">Sign in</a><a href="#/signup" class="btn-light">Join</a>`;
-  $('#nav').innerHTML = links.map(([h, l]) => `<a href="#/${h}" class="${r === h ? 'active' : ''}">${l}</a>`).join('') + userLinks;
-  $('#tabbar').innerHTML = [...links, ME?.user ? ['me', 'Me', '👤'] : ['login', 'Sign in', '👤']]
-    .map(([h, l, i]) => `<a href="#/${h}" class="${r === h ? 'active' : ''}"><span class="ic">${i}</span>${l}</a>`).join('');
-  const lo = $('#logoutBtn');
-  if (lo) lo.onclick = async () => { await api('/auth/logout', { method: 'POST' }); await refreshMe(); location.hash = '#/'; toast('Signed out'); };
+function confirmDialog(message, { confirmText = t('Confirm'), danger = false, title = t('Are you sure?') } = {}) {
+  return new Promise(resolve => {
+    let answered = false;
+    const close = modal(title, `<p class="muted">${esc(message)}</p>
+      <div class="row end"><button class="btn ghost" data-a="no">${esc(t('Cancel'))}</button>
+      <button class="btn ${danger ? 'danger-solid' : ''}" data-a="yes">${esc(confirmText)}</button></div>`, box => {
+      box.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { answered = true; resolve(b.dataset.a === 'yes'); close(); });
+    });
+    const m = $('#modal'), obs = new MutationObserver(() => { if (m.hidden) { obs.disconnect(); if (!answered) resolve(false); } });
+    obs.observe(m, { attributes: true, attributeFilter: ['hidden'] });
+  });
 }
-$('#menuBtn').onclick = () => $('#nav').classList.toggle('open');
+async function withBusy(btn, fn) {
+  if (btn) { btn.disabled = true; btn.classList.add('busy'); }
+  try { return await fn(); } finally { if (btn) { btn.disabled = false; btn.classList.remove('busy'); } }
+}
 
-// ---------- shared components ----------
+// ---------- images: resize client-side before upload ----------
+function readImage(file, { max = 1200, quality = 0.82, square = false } = {}) {
+  return new Promise((resolve, reject) => {
+    if (!file || !/^image\//.test(file.type)) return reject(new Error(t('Please choose an image file.')));
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      let sx = 0, sy = 0, sw = img.width, sh = img.height;
+      if (square) { const s = Math.min(sw, sh); sx = (sw - s) / 2; sy = (sh - s) / 2; sw = sh = s; }
+      const scale = Math.min(1, max / Math.max(sw, sh));
+      const c = document.createElement('canvas');
+      c.width = Math.round(sw * scale); c.height = Math.round(sh * scale);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error(t('This image could not be read.'))); };
+    img.src = url;
+  });
+}
+
+// ---------- small components ----------
+const avatar = (u, size = '') => u?.avatar_url
+  ? `<img class="av ${size}" src="${esc(u.avatar_url)}" alt="" loading="lazy" />`
+  : `<span class="av ${size}" aria-hidden="true">${esc(initials(u?.name))}</span>`;
+const roleBadge = role => role && role !== 'user' ? `<span class="role-badge r-${role}">${role === 'coordinator' ? ic('star') : ic('shield')}${esc(ROLE_LABEL(role))}</span>` : '';
+const empty = (msg, icon = 'sparkle', action = '') => `<div class="empty">${ic(icon)}<p>${msg}</p>${action}</div>`;
+const pill = (text, cls = '', icon = '') => `<span class="pill ${cls}">${icon ? ic(icon) : ''}${esc(text)}</span>`;
+
 function hubCard(h) {
   return `<a class="card hub-card" href="#/hub/${h.id}">
-    <div class="top"><div class="hub-flag">${flag(h.country)}</div>
-      <div><h3 style="margin:0">${esc(h.name)}</h3><div class="muted small">${esc(h.city || '')}${h.city ? ', ' : ''}${esc(h.country)}</div></div></div>
-    <p>${esc(h.description || '')}</p>
-    <div class="meta"><span class="pill gold">🏆 #${h.rank ?? '–'} · ${h.score ?? 0} pts</span>
-      <span class="pill">${h.upcoming || 0} upcoming</span><span class="pill grey">${h.events_count || 0} events</span></div>
+    <div class="hub-card-top"><div class="hub-flag">${flag(h.country)}</div>
+      <div class="grow"><h3>${esc(h.name)}</h3><div class="muted small">${place(h.city, h.country)}</div></div>
+      <span class="rank-chip" title="${esc(t('Rank'))}">#${h.rank ?? '–'}</span></div>
+    <p class="clamp-2">${esc(h.description || '')}</p>
+    <div class="meta">${pill(t('{n} pts', { n: h.score ?? 0 }), 'gold', 'trophy')}
+      ${h.upcoming !== undefined ? pill(count(h.upcoming, '{n} upcoming', '{n} upcoming'), h.upcoming ? 'accent' : 'grey', 'calendar') : ''}</div>
   </a>`;
+}
+function eventStatus(e) {
+  const past = isPast(e.starts_at), full = e.capacity && e.registered_count >= e.capacity;
+  return past ? pill(t('Ended'), 'grey') : full ? pill(t('Full'), 'warn', 'x') : pill(t('Open'), 'ok', 'check');
+}
+function posterThumb(e, cls = '') {
+  return e.poster_url
+    ? `<div class="poster ${cls}"><img src="${esc(e.poster_url)}" alt="" loading="lazy" /></div>`
+    : `<div class="poster placeholder ${cls}"><div class="ph-flag">${flag(e.country)}</div><span>${esc(e.category ? t(e.category) : t('Event'))}</span></div>`;
 }
 function eventCard(e, { showHub = true } = {}) {
   const d = toDate(e.starts_at), past = isPast(e.starts_at);
-  const full = e.capacity && e.registered_count >= e.capacity;
-  return `<a class="card event-card" href="#/event/${e.id}">
-    <div class="datebox ${past ? 'past' : ''}"><div class="m">${d.toLocaleString(undefined, { month: 'short' })}</div><div class="d">${d.getDate()}</div></div>
-    <div><h3>${esc(e.title)}</h3>
-      <div class="muted small">${showHub ? `${flag(e.country)} ${esc(e.hub_name)} · ` : ''}${d.toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div>
-      <div class="meta" style="margin-top:8px">${e.category ? `<span class="pill">${esc(e.category)}</span>` : ''}
-        ${past ? '<span class="pill grey">Done</span>' : full ? '<span class="pill grey">Full</span>' : '<span class="pill ok">Open</span>'}
-        ${e.members_only ? '<span class="pill gold">Members only</span>' : ''}
-        <span class="small">${e.registered_count} going${e.capacity ? ` / ${e.capacity}` : ''}</span></div>
+  return `<a class="card event-card ${past ? 'is-past' : ''}" href="#/event/${e.id}">
+    ${posterThumb(e)}
+    <div class="event-body">
+      <div class="datebox"><span class="m">${esc(d.toLocaleString(LOCALE(), { month: 'short' }))}</span><span class="d">${d.toLocaleString(LOCALE(), { day: 'numeric' })}</span></div>
+      <div class="grow">
+        <h3 class="clamp-2">${esc(e.title)}</h3>
+        <div class="muted small">${showHub ? `${flag(e.country)} ${esc(e.hub_name)} · ` : ''}${esc(fmt(e.starts_at, { weekday: 'short' }))} ${esc(fmtTime(e.starts_at))}</div>
+        <div class="meta">${eventStatus(e)}${e.members_only ? pill(t('Members only'), 'gold', 'lock') : ''}
+          <span class="small muted">${ic('users')} ${e.registered_count}${e.capacity ? ` / ${e.capacity}` : ''}</span></div>
+      </div>
     </div></a>`;
 }
-const empty = msg => `<div class="empty">${msg}</div>`;
 
-// ---------- pages ----------
-const routes = {
-  async ''() {
-    const [stats, countries, events, hubs] = await Promise.all([api('/stats'), api('/countries'), api('/events'), api('/hubs')]);
-    const top = [...hubs].sort((a, b) => a.rank - b.rank).slice(0, 3);
-    app.innerHTML = `
-    <section class="hero"><div class="hero-inner">
-      <div>
-        <h1>All Al Sharq Youth hubs.<br/>One place.</h1>
-        <p>Discover hubs around the world, see what’s happening this week and register for activities — no more chasing Instagram pages.</p>
-        <form class="searchbar" id="search"><input name="q" placeholder="Search a hub, city or country…" aria-label="Search" /><button class="btn">Search</button></form>
-        <div class="stats">
-          <div class="stat"><b>${stats.hubs}</b><span>Hubs</span></div>
-          <div class="stat"><b>${stats.countries}</b><span>Countries</span></div>
-          <div class="stat"><b>${stats.upcoming}</b><span>Upcoming events</span></div>
-        </div>
-      </div>
-      <div class="lockup hero-logo"><img src="img/logo-youth-white.png" alt="Al Sharq Youth" /><span>HUBS</span></div>
-    </div></section>
+// =====================================================================
+// Shell: header, navigation, demo bar
+// =====================================================================
+function renderShell() {
+  const r = currentRoute().name;
+  const signedIn = !!ME.user;
+  const links = signedIn ? [['', 'Hubs', 'grid'], ['events', 'Events', 'calendar'], ['leaderboard', 'Leaderboard', 'trophy']] : [];
+  if (isAdmin()) links.push(['admin', 'Admin', 'shield']);
+  const active = h => (r === h || (h === '' && r === 'hub') || (h === 'events' && r === 'event')) ? 'active' : '';
+  $('#header').innerHTML = `<div class="topbar-inner">
+    <a href="#/" class="brand" aria-label="${esc(t('Al Sharq Hubs home'))}">
+      <img src="img/logo-youth-white.png" alt="Al Sharq Youth" /><span class="brand-text">${esc(t('Hubs'))}</span></a>
+    <nav class="nav" aria-label="${esc(t('Main'))}">${links.map(([h, l, i]) => `<a href="#/${h}" class="${active(h)}">${ic(i)}<span>${esc(t(l))}</span></a>`).join('')}</nav>
+    <div class="top-actions">
+      <a href="#/settings" class="icon-btn light ${r === 'settings' ? 'active' : ''}" aria-label="${esc(t('Settings'))}" title="${esc(t('Settings'))}">${ic('settings')}</a>
+      ${signedIn ? `<div class="menu-wrap"><button class="avatar-btn" id="userMenuBtn" aria-haspopup="true" aria-expanded="false" aria-label="${esc(t('Account menu'))}">${avatar(ME.user, 'sm')}</button>
+        <div class="dropdown" id="userMenu" hidden>
+          <div class="dd-head">${avatar(ME.user)}<div><b>${esc(ME.user.name)}</b><div class="small muted">${esc(ME.user.email)}</div>${roleBadge(ME.user.role)}</div></div>
+          <a href="#/profile">${ic('user')}${esc(t('My profile'))}</a>
+          <a href="#/settings">${ic('settings')}${esc(t('Settings'))}</a>
+          ${isAdmin() ? `<a href="#/admin">${ic('shield')}${esc(t('Admin'))}</a>` : ''}
+          <button id="logoutBtn">${ic('logout')}${esc(t('Sign out'))}</button>
+        </div></div>` : ''}
+    </div></div>`;
+  $('#tabbar').innerHTML = signedIn ? [...links.slice(0, 3), ['profile', 'Profile', 'user']]
+    .map(([h, l, i]) => `<a href="#/${h}" class="${active(h) || (h === 'profile' && r === 'profile' ? 'active' : '')}">${ic(i)}<span>${esc(t(l))}</span></a>`).join('') : '';
+  $('#tabbar').hidden = !signedIn;
+  document.body.classList.toggle('signed-out', !signedIn);
 
-    <section class="section"><div class="section-head"><h2>Explore by country</h2></div>
-      <div class="grid">${countries.map(c => `<a class="card country-card" href="#/country/${encodeURIComponent(c.country)}">
-        <div class="flag">${flag(c.country, "lg")}</div><div><h3>${esc(c.country)}</h3>
-        <div class="muted small">${c.hubs} hub${c.hubs === 1 ? '' : 's'} · ${c.upcoming} upcoming</div></div></a>`).join('') || empty('No hubs yet.')}</div>
-    </section>
-
-    <section class="section"><div class="section-head"><h2>Coming up next</h2><a href="#/events">See all events →</a></div>
-      <div class="grid wide">${events.slice(0, 6).map(e => eventCard(e)).join('') || empty('No upcoming events right now.')}</div>
-    </section>
-
-    <section class="section"><div class="section-head"><h2>Most active hubs</h2><a href="#/leaderboard">Full leaderboard →</a></div>
-      <div class="grid">${top.map(hubCard).join('')}</div>
-    </section>`;
-    $('#search').onsubmit = e => { e.preventDefault(); location.hash = '#/hubs?q=' + encodeURIComponent(formData(e.target).q || ''); };
-  },
-
-  async hubs(_, query) {
-    const q = (query.get('q') || '').toLowerCase();
-    const hubs = await api('/hubs');
-    const list = hubs.filter(h => !q || [h.name, h.city, h.country, h.description].join(' ').toLowerCase().includes(q));
-    app.innerHTML = `<div class="page-head"><div class="inner"><div class="crumbs"><a href="#/">Explore</a> /</div>
-      <h1>${q ? `Results for “${esc(q)}”` : 'All hubs'}</h1><p>${list.length} hub${list.length === 1 ? '' : 's'}</p></div></div>
-      <div class="grid">${list.map(hubCard).join('') || empty('No hubs match your search.')}</div>`;
-  },
-
-  async country(name) {
-    const country = decodeURIComponent(name);
-    const [hubs, events] = await Promise.all([api('/hubs?country=' + encodeURIComponent(country)), api('/events?country=' + encodeURIComponent(country))]);
-    app.innerHTML = `<div class="page-head"><div class="inner"><div class="crumbs"><a href="#/">Explore</a> /</div>
-      <h1 class="with-flag">${flag(country, "lg")} ${esc(country)}</h1><p>${hubs.length} hub${hubs.length === 1 ? '' : 's'} · ${events.length} upcoming event${events.length === 1 ? '' : 's'}</p></div></div>
-      <section class="section"><h2>Hubs</h2><div class="grid">${hubs.map(hubCard).join('') || empty('No hubs in this country yet.')}</div></section>
-      <section class="section"><h2>Upcoming in ${esc(country)}</h2><div class="grid wide">${events.map(e => eventCard(e)).join('') || empty('Nothing scheduled yet.')}</div></section>`;
-  },
-
-  async hub(id) {
-    const d = await api('/hubs/' + id);
-    const { hub, coordinator, score, events, canManage, myMembership, members } = d;
-    const upcoming = events.filter(e => !isPast(e.starts_at)).reverse(), past = events.filter(e => isPast(e.starts_at));
-    const pending = (members || []).filter(m => m.status === 'pending');
-    const joinBtn = canManage ? `<span class="pill gold" style="background:#fff">${isAdmin() ? '🛡️ Admin' : '⭐ You coordinate this hub'}</span>` : !ME?.user ? `<a class="btn white" href="#/login?next=${encodeURIComponent(location.hash)}">Sign in to join</a>`
-      : myMembership === 'approved' ? `<button class="btn white" id="leave">✓ Member</button>`
-      : myMembership === 'pending' ? `<button class="btn white" id="leave">Request pending · cancel</button>`
-      : `<button class="btn white" id="join">Request to join</button>`;
-    app.innerHTML = `<div class="page-head"><div class="inner">
-      <div class="crumbs"><a href="#/">Explore</a> / <a href="#/country/${encodeURIComponent(hub.country)}">${esc(hub.country)}</a> /</div>
-      <div class="hub-head"><div class="hub-flag lg">${flag(hub.country)}</div>
-        <div class="grow"><h1 style="margin:0">${esc(hub.name)}</h1><p>${esc(hub.city || '')}${hub.city ? ', ' : ''}${esc(hub.country)}</p></div>
-        <div class="score-badge"><b>${score?.score ?? 0}</b><span>Points · Rank #${score?.rank ?? '–'}</span></div>
-        <div>${joinBtn}</div></div></div></div>
-
-    <div class="layout"><div>
-      <div class="tabs" id="tabs">
-        <button data-t="upcoming" class="active">Upcoming (${upcoming.length})</button>
-        <button data-t="past">Past (${past.length})</button>
-        ${canManage ? `<button data-t="members">Members (${(members || []).length - pending.length})</button>
-          <button data-t="requests">Join requests (${pending.length})</button>` : ''}
-      </div>
-      ${canManage ? `<div class="row" style="margin-bottom:14px"><button class="btn" id="addEvent">＋ Add event</button><button class="btn outline" id="addMember">＋ Add member</button>
-        ${isAdmin() ? `<button class="btn outline" id="editHub">Edit hub</button>` : ''}</div>` : ''}
-      <div id="tabBody"></div>
-    </div>
-    <aside class="side">
-      <div class="card"><h3>About</h3><p class="muted" style="margin:0">${esc(hub.description || 'No description yet.')}</p>
-        ${hub.instagram ? `<p style="margin:10px 0 0"><a target="_blank" rel="noopener" href="https://instagram.com/${esc(hub.instagram.replace(/^@/, ''))}">📷 ${esc(hub.instagram)}</a></p>` : ''}</div>
-      <div class="card"><h3>Hub coordinator</h3>${coordinator ? `<div class="person"><div class="avatar">${esc(initials(coordinator.name))}</div>
-        <div><b>${esc(coordinator.name)}</b><div class="small"><a href="mailto:${esc(coordinator.email)}">${esc(coordinator.email)}</a></div>
-        ${coordinator.phone ? `<div class="small muted">${esc(coordinator.phone)}</div>` : ''}</div></div>` : '<p class="muted">Not assigned yet.</p>'}</div>
-      <div class="card"><h3>Activity score</h3>
-        <div class="meta"><span class="pill">${score?.past_events ?? 0} events held</span><span class="pill">${score?.attendees ?? 0} attendees</span>
-        <span class="pill grey">${d.membersCount} members</span></div>
-        <p class="small muted" style="margin:10px 0 0">Hubs earn points for every event they hold and every person who attends. <a href="#/leaderboard">How scoring works</a></p></div>
-    </aside></div>`;
-
-    const body = $('#tabBody');
-    const memberTable = list => list.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Since</th><th></th></tr></thead><tbody>
-      ${list.map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.email)}</td><td>${esc(m.phone || '')}</td><td>${esc(m.created_at.slice(0, 10))}</td>
-      <td class="row" style="justify-content:flex-end">${m.status === 'pending' ? `<button class="btn sm" data-approve="${m.id}">Approve</button>` : ''}
-      <button class="btn sm danger" data-remove="${m.id}">${m.status === 'pending' ? 'Decline' : 'Remove'}</button></td></tr>`).join('')}</tbody></table></div>` : empty('Nobody here yet.');
-    const show = t => {
-      $('#tabs').querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.t === t));
-      body.classList.remove('fade-in'); void body.offsetWidth; body.classList.add('fade-in');
-      body.innerHTML = t === 'upcoming' ? `<div class="list">${upcoming.map(e => eventCard(e, { showHub: false })).join('') || empty('No upcoming events — check back soon.')}</div>`
-        : t === 'past' ? `<div class="list">${past.map(e => eventCard(e, { showHub: false })).join('') || empty('No past events yet.')}</div>`
-        : t === 'members' ? `<p class="notice">🔒 Private — only this hub’s coordinator and admins can see the member list.</p><br/>${memberTable(members.filter(m => m.status === 'approved'))}`
-        : memberTable(pending);
-      body.querySelectorAll('[data-approve],[data-remove]').forEach(b => b.onclick = async () => {
-        const uid = b.dataset.approve || b.dataset.remove;
-        if (b.dataset.remove && !confirm('Remove this person from the hub?')) return;
-        await api(`/hubs/${hub.id}/members/${uid}`, { method: 'PUT', body: { status: b.dataset.approve ? 'approved' : 'removed' } });
-        toast(b.dataset.approve ? 'Member approved' : 'Removed'); router();
-      });
-    };
-    $('#tabs').onclick = e => e.target.dataset.t && show(e.target.dataset.t);
-    show('upcoming');
-
-    $('#join')?.addEventListener('click', async ev => { await api(`/hubs/${hub.id}/join`, { method: 'POST' }); confetti(ev.currentTarget); toast('Request sent to the coordinator'); refreshMe(); router(); });
-    $('#leave')?.addEventListener('click', async () => {
-      if (!confirm(myMembership === 'approved' ? 'Leave this hub?' : 'Cancel your join request?')) return;
-      await api(`/hubs/${hub.id}/join`, { method: 'DELETE' }); refreshMe(); router();
-    });
-    $('#addEvent')?.addEventListener('click', () => eventForm(hub.id));
-    $('#addMember')?.addEventListener('click', () => memberForm(hub));
-    $('#editHub')?.addEventListener('click', () => hubForm(hub.id));
-  },
-
-  async events(_, query) {
-    const when = query.get('when') || 'upcoming', country = query.get('country') || '';
-    const [events, countries] = await Promise.all([api(`/events?when=${when}${country ? '&country=' + encodeURIComponent(country) : ''}`), api('/countries')]);
-    app.innerHTML = `<div class="page-head"><div class="inner"><h1>Events</h1><p>Every activity from every hub, in one feed.</p></div></div>
-      <div class="toolbar">
-        <select class="input" id="fWhen"><option value="upcoming">Upcoming</option><option value="past">Past</option><option value="all">All</option></select>
-        <select class="input" id="fCountry"><option value="">All countries</option>${countries.map(c => `<option>${esc(c.country)}</option>`).join('')}</select>
-        <span class="muted small">${events.length} event${events.length === 1 ? '' : 's'}</span>
-      </div>
-      <div class="grid wide">${events.map(e => eventCard(e)).join('') || empty('No events match these filters.')}</div>`;
-    $('#fWhen').value = when; $('#fCountry').value = country;
-    const go = () => { location.hash = `#/events?when=${$('#fWhen').value}${$('#fCountry').value ? '&country=' + encodeURIComponent($('#fCountry').value) : ''}`; };
-    $('#fWhen').onchange = go; $('#fCountry').onchange = go;
-  },
-
-  async event(id) {
-    const { event: e, registered, canManage, attendees, coordinator } = await api('/events/' + id);
-    const past = isPast(e.starts_at), full = e.capacity && e.registered_count >= e.capacity;
-    const action = past ? `<button class="btn" disabled>This event has ended</button>`
-      : !ME?.user ? `<a class="btn" href="#/signup?next=${encodeURIComponent(location.hash)}">Create an account to register</a>
-          <p class="small muted">Already have one? <a href="#/login?next=${encodeURIComponent(location.hash)}">Sign in</a></p>`
-      : registered ? `<div class="notice">✅ You’re registered. See you there!</div><br/><button class="btn danger" id="unreg">Cancel my registration</button>`
-      : full ? `<button class="btn" disabled>Event is full</button>`
-      : `<button class="btn" id="reg">Register for this event</button>`;
-    app.innerHTML = `<div class="page-head"><div class="inner">
-      <div class="crumbs"><a href="#/hub/${e.hub_id}">${flag(e.country)} ${esc(e.hub_name)}</a> /</div>
-      <h1>${esc(e.title)}</h1><p>${fmtDate(e.starts_at)}</p></div></div>
-    <div class="layout"><div class="card">
-      <div class="meta" style="margin-bottom:12px">${e.category ? `<span class="pill">${esc(e.category)}</span>` : ''}
-        ${e.members_only ? '<span class="pill gold">Hub members only</span>' : '<span class="pill ok">Open to everyone</span>'}</div>
-      <p style="white-space:pre-wrap">${esc(e.description || '')}</p>
-      <p>📍 ${esc(e.location || 'Location to be announced')}</p>
-      <p>👥 ${e.registered_count} registered${e.capacity ? ` of ${e.capacity} spots` : ''}</p>
-      ${canManage ? `<div class="row"><button class="btn outline" id="edit">Edit event</button><button class="btn danger" id="del">Delete</button></div>` : ''}
-    </div>
-    <aside class="side"><div class="card">${action}</div>
-      ${coordinator ? `<div class="card"><h3>Questions?</h3><div class="person"><div class="avatar">${esc(initials(coordinator.name))}</div>
-        <div><b>${esc(coordinator.name)}</b><div class="small muted">Hub coordinator</div><div class="small"><a href="mailto:${esc(coordinator.email)}">${esc(coordinator.email)}</a></div></div></div></div>` : ''}
-    </aside></div>
-    ${canManage ? `<section class="section"><h2>Registrations (${attendees.length})</h2>${attendees.length ? `<div class="table-wrap"><table>
-      <thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Registered</th></tr></thead><tbody>
-      ${attendees.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.email)}</td><td>${esc(a.phone || '')}</td><td>${esc(a.created_at.slice(0, 16))}</td></tr>`).join('')}
-      </tbody></table></div>` : empty('No registrations yet.')}</section>` : ''}`;
-    $('#reg')?.addEventListener('click', async ev => { try { await api(`/events/${id}/register`, { method: 'POST' }); confetti(ev.currentTarget); toast('You’re registered 🎉'); router(); } catch (err) { toast(err.message); } });
-    $('#unreg')?.addEventListener('click', async () => { await api(`/events/${id}/register`, { method: 'DELETE' }); toast('Registration cancelled'); router(); });
-    $('#edit')?.addEventListener('click', () => eventForm(e.hub_id, e));
-    $('#del')?.addEventListener('click', async () => {
-      if (!confirm('Delete this event? Registrations will be removed too.')) return;
-      await api('/events/' + id, { method: 'DELETE' }); toast('Event deleted'); location.hash = '#/hub/' + e.hub_id;
-    });
-  },
-
-  async leaderboard() {
-    const { rules, hubs } = await api('/leaderboard');
-    const max = Math.max(1, ...hubs.map(h => h.score));
-    const [a, b, c] = hubs, medal = ['🥇', '🥈', '🥉'];
-    const pod = (h, i, cls) => h ? `<a class="card ${cls}" href="#/hub/${h.id}"><div class="medal">${medal[i]}</div><h3>${esc(h.name)}</h3>
-      <div class="muted small">${flag(h.country)} ${esc(h.country)}</div><div class="pts">${h.score}</div><div class="small muted">points</div></a>` : '<div></div>';
-    app.innerHTML = `<div class="page-head"><div class="inner"><h1>🏆 Most active hubs</h1>
-      <p>Every event a hub has held earns <b>${rules.perEvent} points</b>, plus <b>${rules.perAttendee} point</b> for each person who attended a past event.</p></div></div>
-      <div class="podium">${pod(b, 1, '')}${pod(a, 0, 'p1')}${pod(c, 2, '')}</div>
-      <div class="table-wrap"><table><thead><tr><th>#</th><th>Hub</th><th>Events held</th><th>Attendees</th><th style="width:30%">Score</th></tr></thead><tbody>
-      ${hubs.map(h => `<tr><td><b>${h.rank}</b></td><td><a href="#/hub/${h.id}">${esc(h.name)}</a><div class="small muted">${flag(h.country)} ${esc(h.country)}</div></td>
-        <td>${h.past_events}</td><td>${h.attendees}</td>
-        <td><div class="row" style="flex-wrap:nowrap"><div class="bar" style="flex:1"><i style="width:${(h.score / max) * 100}%"></i></div><b>${h.score}</b></div></td></tr>`).join('')}
-      </tbody></table></div>`;
-  },
-
-  login(_, query) { authPage('login', query); },
-  signup(_, query) { authPage('signup', query); },
-
-  async me() {
-    if (!ME?.user) { location.hash = '#/login?next=%23%2Fme'; return; }
-    await refreshMe();
-    const { user, memberships, coordinating, registrations } = ME;
-    const upcoming = registrations.filter(e => !isPast(e.starts_at));
-    app.innerHTML = `<div class="page-head"><div class="inner"><h1>Hi, ${esc(user.name.split(' ')[0])} 👋</h1>
-      <p>${esc(user.email)} · <span style="text-transform:capitalize">${esc(user.role)}</span></p></div></div>
-      ${coordinating.length ? `<section class="section"><h2>Hubs you coordinate</h2><div class="grid">${coordinating.map(h => `<a class="card" href="#/hub/${h.id}">
-        <h3>${esc(h.name)}</h3><div class="muted small">${flag(h.country)} ${esc(h.country)} · Manage events & members →</div></a>`).join('')}</div></section>` : ''}
-      <section class="section"><h2>My upcoming events</h2><div class="grid wide">${upcoming.map(e => eventCard(e)).join('') || empty('You haven’t registered for anything yet. <a href="#/events">Browse events →</a>')}</div></section>
-      <section class="section"><h2>My hubs</h2><div class="grid">${memberships.map(h => `<a class="card" href="#/hub/${h.id}"><h3>${esc(h.name)}</h3>
-        <div class="meta">${h.status === 'approved' ? '<span class="pill ok">Member</span>' : '<span class="pill grey">Pending approval</span>'}<span class="small">${flag(h.country)} ${esc(h.country)}</span></div></a>`).join('')
-        || empty('You’re exploring as a guest. Find a hub near you and request to join. <a href="#/">Explore →</a>')}</div></section>`;
-  },
-
-  async admin() {
-    if (!isAdmin()) { app.innerHTML = empty('Admins only.'); return; }
-    const d = await api('/admin/overview');
-    const tab = sessionStorage.adminTab || 'hubs';
-    app.innerHTML = `<div class="page-head"><div class="inner"><h1>🛡️ Admin</h1><p>Full visibility over every hub, member and account.</p></div></div>
-      <div class="kpis">
-        <div class="card kpi"><b>${d.hubs.length}</b><span>Hubs</span></div>
-        <div class="card kpi"><b>${new Set(d.hubs.map(h => h.country)).size}</b><span>Countries</span></div>
-        <div class="card kpi"><b>${d.totals.users}</b><span>Accounts</span></div>
-        <div class="card kpi"><b>${d.totals.members}</b><span>Hub members</span></div>
-        <div class="card kpi"><b>${d.totals.events}</b><span>Events</span></div>
-        <div class="card kpi"><b>${d.totals.registrations}</b><span>Registrations</span></div>
-      </div>
-      <div class="tabs" id="atabs"><button data-t="hubs">Hubs</button><button data-t="users">Accounts</button><button data-t="pending">Join requests (${d.pending.length})</button></div>
-      <div id="abody"></div>`;
-    const body = $('#abody');
-    const render = t => {
-      sessionStorage.adminTab = t;
-      $('#atabs').querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.t === t));
-      if (t === 'hubs') {
-        body.innerHTML = `<div class="toolbar"><button class="btn" id="newHub">＋ New hub</button></div>
-          <div class="table-wrap"><table><thead><tr><th>Hub</th><th>Country</th><th>Coordinator</th><th>Members</th><th>Events</th><th>Score</th><th></th></tr></thead><tbody>
-          ${d.hubs.map(h => `<tr><td><a href="#/hub/${h.id}"><b>${esc(h.name)}</b></a><div class="small muted">${esc(h.city || '')}</div></td>
-            <td>${flag(h.country)} ${esc(h.country)}</td><td>${h.coordinator_name ? `${esc(h.coordinator_name)}<div class="small muted">${esc(h.coordinator_email)}</div>` : '<span class="muted">—</span>'}</td>
-            <td>${h.members_count}</td><td>${h.events_count}</td><td><span class="pill gold">#${h.rank} · ${h.score}</span></td>
-            <td class="row" style="flex-wrap:nowrap"><a class="btn sm outline" href="#/hub/${h.id}">Open</a><button class="btn sm outline" data-edit="${h.id}">Edit</button><button class="btn sm danger" data-del="${h.id}">Delete</button></td></tr>`).join('')}
-          </tbody></table></div>`;
-        $('#newHub').onclick = () => hubForm(null, d.users);
-        body.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => hubForm(Number(b.dataset.edit), d.users, d.hubs));
-        body.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
-          if (!confirm('Delete this hub with all its events and memberships? This cannot be undone.')) return;
-          await api('/admin/hubs/' + b.dataset.del, { method: 'DELETE' }); toast('Hub deleted'); router();
-        });
-      } else if (t === 'users') {
-        body.innerHTML = `<div class="toolbar"><input class="input" id="uq" placeholder="Search accounts…" /><span class="muted small" id="ucount"></span></div>
-          <div class="table-wrap"><table><thead><tr><th>Name</th><th>Email / phone</th><th>Country</th><th>Hubs</th><th>Regs</th><th>Role</th><th></th></tr></thead><tbody id="ubody"></tbody></table></div>`;
-        const draw = () => {
-          const q = $('#uq').value.toLowerCase();
-          const list = d.users.filter(u => !q || [u.name, u.email, u.country, u.hubs].join(' ').toLowerCase().includes(q));
-          $('#ucount').textContent = `${list.length} account${list.length === 1 ? '' : 's'}`;
-          $('#ubody').innerHTML = list.map(u => `<tr><td><b>${esc(u.name)}</b><div class="small muted">Joined ${esc(u.created_at.slice(0, 10))}</div></td>
-            <td>${esc(u.email)}<div class="small muted">${esc(u.phone || '')}</div></td><td>${esc(u.country || '')}</td>
-            <td class="small">${esc(u.hubs || '—')}</td><td>${u.registrations}</td>
-            <td><select class="input" data-role="${u.id}" style="padding:6px 10px">${['user', 'coordinator', 'admin'].map(r => `<option ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
-            <td>${u.id === ME.user.id ? '' : `<button class="btn sm danger" data-udel="${u.id}">Delete</button>`}</td></tr>`).join('');
-          body.querySelectorAll('[data-role]').forEach(s => s.onchange = async () => {
-            try { await api('/admin/users/' + s.dataset.role, { method: 'PUT', body: { role: s.value } }); toast('Role updated'); d.users.find(u => u.id == s.dataset.role).role = s.value; }
-            catch (err) { toast(err.message); router(); }
-          });
-          body.querySelectorAll('[data-udel]').forEach(b => b.onclick = async () => {
-            if (!confirm('Delete this account permanently?')) return;
-            await api('/admin/users/' + b.dataset.udel, { method: 'DELETE' }); toast('Account deleted'); router();
-          });
-        };
-        $('#uq').oninput = draw; draw();
-      } else {
-        body.innerHTML = d.pending.length ? `<div class="table-wrap"><table><thead><tr><th>Person</th><th>Hub</th><th>Requested</th><th></th></tr></thead><tbody>
-          ${d.pending.map(p => `<tr><td><b>${esc(p.name)}</b><div class="small muted">${esc(p.email)}</div></td><td><a href="#/hub/${p.hub_id}">${esc(p.hub_name)}</a></td>
-          <td>${esc(p.created_at.slice(0, 10))}</td><td class="row"><button class="btn sm" data-ok="${p.hub_id}:${p.user_id}">Approve</button>
-          <button class="btn sm danger" data-no="${p.hub_id}:${p.user_id}">Decline</button></td></tr>`).join('')}</tbody></table></div>` : empty('No pending requests 🎉');
-        body.querySelectorAll('[data-ok],[data-no]').forEach(b => b.onclick = async () => {
-          const [h, u] = (b.dataset.ok || b.dataset.no).split(':');
-          await api(`/hubs/${h}/members/${u}`, { method: 'PUT', body: { status: b.dataset.ok ? 'approved' : 'removed' } }); toast('Done'); router();
-        });
-      }
-    };
-    $('#atabs').onclick = e => e.target.dataset.t && render(e.target.dataset.t);
-    render(tab);
-  },
-};
-
-// ---------- forms ----------
-function authPage(mode, query) {
-  const next = query.get('next') || '#/';
-  const signup = mode === 'signup';
-  app.innerHTML = `<div class="auth-wrap"><div class="logo-box"><div class="lockup"><img src="img/logo-youth-white.png" alt="Al Sharq Youth" /><span>HUBS</span></div></div>
-    <div class="card"><h2>${signup ? 'Create your account' : 'Welcome back'}</h2>
-    <p class="muted small">${signup ? 'Join as a guest to register for events and request to join a hub.' : 'Sign in to register for events and follow your hubs.'}</p>
-    <form class="form" id="authForm">
-      ${signup ? `<label>Full name<input name="name" required autocomplete="name" /></label>` : ''}
-      <label>Email<input name="email" type="email" required autocomplete="email" /></label>
-      ${signup ? `<div class="two"><label>Phone (optional)<input name="phone" autocomplete="tel" /></label><label>Country<input name="country" autocomplete="country-name" /></label></div>` : ''}
-      <label>Password<input name="password" type="password" required minlength="6" autocomplete="${signup ? 'new-password' : 'current-password'}" /></label>
-      <div class="error" id="authErr"></div>
-      <button class="btn">${signup ? 'Create account' : 'Sign in'}</button>
-      ${LOCAL_MODE && !signup ? `<div class="row" style="justify-content:center"><button type="button" class="btn outline sm" data-demo="admin">🛡️ Try as admin</button>
-        <button type="button" class="btn outline sm" data-demo="coord">Try as coordinator</button><button type="button" class="btn outline sm" data-demo="member">Try as member</button></div>
-      <p class="notice small" style="margin:0">Demo admin: <b>${LocalAPI.DEMO_ADMIN.email}</b> / <b>${LocalAPI.DEMO_ADMIN.password}</b><br/>
-        Demo coordinator: <b>coordinator1@demo.alsharq.org</b> / <b>demo1234</b></p>` : ''}
-      <p class="small muted" style="margin:0;text-align:center">${signup ? 'Already have an account?' : 'New here?'}
-        <a href="#/${signup ? 'login' : 'signup'}?next=${encodeURIComponent(next)}">${signup ? 'Sign in' : 'Create an account'}</a></p>
-    </form></div></div>`;
-  const DEMO = { admin: [LocalAPI.DEMO_ADMIN.email, LocalAPI.DEMO_ADMIN.password],
-    coord: ['coordinator1@demo.alsharq.org', 'demo1234'], member: ['member1_2@demo.alsharq.org', 'demo1234'] };
-  app.querySelectorAll('[data-demo]').forEach(b => b.onclick = () => {
-    const [em, pw] = DEMO[b.dataset.demo];
-    $('[name=email]').value = em; $('[name=password]').value = pw;
-    api('/auth/login', { method: 'POST', body: { email: em, password: pw } }).then(async () => {
-      await refreshMe(); toast('Signed in as demo ' + ({ admin: 'admin', coord: 'coordinator', member: 'member' })[b.dataset.demo]);
-      location.hash = next !== '#/' ? next : b.dataset.demo === 'admin' ? '#/admin' : b.dataset.demo === 'coord' ? '#/me' : '#/';
-    }).catch(err => ($('#authErr').textContent = err.message));
+  const btn = $('#userMenuBtn'), menu = $('#userMenu');
+  if (btn) {
+    btn.onclick = e => { e.stopPropagation(); const open = menu.hidden; menu.hidden = !open; btn.setAttribute('aria-expanded', open); Sound.play(open ? 'open' : 'close'); };
+    menu.onclick = e => { if (e.target.closest('a,button')) menu.hidden = true; };
+  }
+  $('#logoutBtn')?.addEventListener('click', async () => {
+    await api('/auth/logout', { method: 'POST' });
+    ME = { user: null }; renderShell(); location.hash = '#/login'; toast(t('You have signed out.'), 'info');
   });
-  $('#authForm').onsubmit = async e => {
-    e.preventDefault();
-    try { await api('/auth/' + mode, { method: 'POST', body: formData(e.target) }); await refreshMe(); toast(signup ? 'Welcome to Al Sharq Hubs!' : 'Signed in'); location.hash = next; }
-    catch (err) { $('#authErr').textContent = err.message; }
+  renderDemoBar();
+}
+document.addEventListener('click', () => { const m = $('#userMenu'); if (m && !m.hidden) { m.hidden = true; $('#userMenuBtn')?.setAttribute('aria-expanded', 'false'); } });
+
+function renderDemoBar() {
+  const bar = $('#demoBar');
+  if (!LOCAL_MODE) { bar.hidden = true; return; }
+  bar.hidden = false;
+  bar.innerHTML = `${ic('info')}<span>${esc(t('Demo version: data is saved on this device only.'))}</span>
+    <button id="resetDemo">${esc(t('Reset demo'))}</button>`;
+  $('#resetDemo').onclick = async () => {
+    if (await confirmDialog(t('This deletes all demo data on this device and restores the sample hubs.'), { confirmText: t('Reset demo'), danger: true })) {
+      LocalAPI.reset(); location.hash = '#/login'; location.reload();
+    }
   };
 }
 
-function eventForm(hubId, ev) {
-  const local = ev ? (() => { const d = toDate(ev.starts_at); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); })() : '';
-  modal(ev ? 'Edit event' : 'New event', `<form class="form" id="evf">
-    <label>Title<input name="title" required value="${esc(ev?.title)}" /></label>
-    <div class="two"><label>Date & time<input name="starts_at" type="datetime-local" required value="${local}" /></label>
-      <label>Category<input name="category" list="cats" placeholder="Workshop, Panel…" value="${esc(ev?.category)}" /></label></div>
-    <datalist id="cats">${['Workshop', 'Panel', 'Talk', 'Reading Club', 'Debate', 'Simulation', 'Volunteering', 'Networking', 'Social'].map(c => `<option>${c}</option>`).join('')}</datalist>
-    <label>Location<input name="location" value="${esc(ev?.location)}" /></label>
-    <label>Description<textarea name="description" rows="4">${esc(ev?.description)}</textarea></label>
-    <div class="two"><label>Capacity (optional)<input name="capacity" type="number" min="1" value="${ev?.capacity ?? ''}" /></label>
-      <label class="check" style="align-self:end"><input type="checkbox" name="members_only" ${ev?.members_only ? 'checked' : ''} /> Hub members only</label></div>
-    <div class="error" id="evErr"></div><button class="btn">${ev ? 'Save changes' : 'Publish event'}</button></form>`, (box, close) => {
-    $('#evf', box).onsubmit = async e => {
-      e.preventDefault();
-      const f = formData(e.target);
-      f.starts_at = new Date(f.starts_at).toISOString(); f.members_only = !!f.members_only;
-      try {
-        if (ev) await api('/events/' + ev.id, { method: 'PUT', body: f }); else await api(`/hubs/${hubId}/events`, { method: 'POST', body: f });
-        close(); toast(ev ? 'Event updated' : 'Event published'); router();
-      } catch (err) { $('#evErr', box).textContent = err.message; }
-    };
+// =====================================================================
+// Pages
+// =====================================================================
+const routes = {};
+
+// ---------- sign in / sign up ----------
+function authLayout(inner) {
+  return `<div class="auth">
+    <section class="auth-brand">
+      <div class="auth-brand-inner">
+        <img class="auth-logo" src="img/logo-youth-white.png" alt="Al Sharq Youth" />
+        <h1>${esc(t('All Al Sharq Youth hubs. One place.'))}</h1>
+        <p>${esc(t('Discover hubs around the world, see what’s happening and register for activities.'))}</p>
+        <ul class="auth-points">
+          <li>${ic('globe')}${esc(t('Explore hubs in every country'))}</li>
+          <li>${ic('calendar')}${esc(t('Register for events in one tap'))}</li>
+          <li>${ic('trophy')}${esc(t('Follow the most active hubs'))}</li>
+        </ul>
+      </div>
+    </section>
+    <section class="auth-form">
+      <div class="auth-top"><div class="lang-switch" role="group" aria-label="${esc(t('Language'))}">
+        ${[['en', 'English'], ['ar', 'العربية'], ['tr', 'Türkçe']].map(([c, l]) => `<button type="button" data-lang="${c}" class="${SETTINGS.lang === c ? 'active' : ''}">${l}</button>`).join('')}
+      </div><a href="#/settings" class="icon-btn" aria-label="${esc(t('Settings'))}" title="${esc(t('Settings'))}">${ic('settings')}</a></div>
+      <div class="auth-card">${inner}</div>
+    </section></div>`;
+}
+function bindLangSwitch() {
+  $$('[data-lang]').forEach(b => b.onclick = () => { Sound.play('toggle'); updateSettings({ lang: b.dataset.lang }); });
+}
+routes.login = (_, query) => {
+  const next = query.get('next') || '#/';
+  app.innerHTML = authLayout(`
+    <h2>${esc(t('Welcome back'))}</h2>
+    <p class="muted">${esc(t('Sign in to explore hubs and register for events.'))}</p>
+    <form class="form" id="authForm" novalidate>
+      <label>${esc(t('Email'))}<input name="email" type="email" required autocomplete="email" /></label>
+      <label>${esc(t('Password'))}<input name="password" type="password" required autocomplete="current-password" /></label>
+      <div class="error" id="authErr" role="alert"></div>
+      <button class="btn block">${esc(t('Sign in'))}</button>
+    </form>
+    ${LOCAL_MODE ? `<div class="demo-logins"><div class="divider"><span>${esc(t('Try the demo as'))}</span></div>
+      <div class="demo-grid">
+        <button type="button" class="btn outline sm" data-demo="super">${ic('shield')}${esc(t('Super admin'))}</button>
+        <button type="button" class="btn outline sm" data-demo="admin">${ic('shield')}${esc(t('Admin'))}</button>
+        <button type="button" class="btn outline sm" data-demo="coord">${ic('star')}${esc(t('Coordinator'))}</button>
+        <button type="button" class="btn outline sm" data-demo="member">${ic('user')}${esc(t('Member'))}</button>
+      </div></div>` : ''}
+    <p class="small muted center">${esc(t('New here?'))} <a href="#/signup?next=${encodeURIComponent(next)}">${esc(t('Create an account'))}</a></p>`);
+  bindLangSwitch();
+  const signIn = async (email, password, btn) => withBusy(btn, async () => {
+    try {
+      await api('/auth/login', { method: 'POST', body: { email, password } });
+      await loadMe(true);
+      toast(t('Welcome, {name}!', { name: ME.user.name.split(' ')[0] }));
+      location.hash = next;
+    } catch (err) { $('#authErr').textContent = err.message; Sound.play('error'); }
   });
+  $('#authForm').onsubmit = e => {
+    e.preventDefault();
+    const f = formData(e.target);
+    if (!f.email || !f.password) { $('#authErr').textContent = t('Enter your email and password.'); Sound.play('error'); return; }
+    signIn(f.email, f.password, e.submitter);
+  };
+  $$('[data-demo]').forEach(b => b.onclick = () => { const [em, pw] = LocalAPI.DEMO_ACCOUNTS[b.dataset.demo]; signIn(em, pw, b); });
+};
+routes.signup = (_, query) => {
+  const next = query.get('next') || '#/';
+  app.innerHTML = authLayout(`
+    <h2>${esc(t('Create your account'))}</h2>
+    <p class="muted">${esc(t('Join to register for events and become a member of a hub.'))}</p>
+    <form class="form" id="authForm" novalidate>
+      <label>${esc(t('Full name'))}<input name="name" required autocomplete="name" /></label>
+      <label>${esc(t('Email'))}<input name="email" type="email" required autocomplete="email" /></label>
+      <div class="two">
+        <label>${esc(t('Country'))}${countrySelect('country', '')}</label>
+        <label>${esc(t('Phone'))} <span class="opt">${esc(t('optional'))}</span><input name="phone" type="tel" autocomplete="tel" /></label>
+      </div>
+      <label>${esc(t('Password'))}<input name="password" type="password" required minlength="8" autocomplete="new-password" />
+        <span class="hint">${esc(t('At least 8 characters.'))}</span></label>
+      <div class="error" id="authErr" role="alert"></div>
+      <button class="btn block">${esc(t('Create account'))}</button>
+    </form>
+    <p class="small muted center">${esc(t('Already have an account?'))} <a href="#/login?next=${encodeURIComponent(next)}">${esc(t('Sign in'))}</a></p>`);
+  bindLangSwitch();
+  $('#authForm').onsubmit = e => {
+    e.preventDefault();
+    const f = formData(e.target);
+    withBusy(e.submitter, async () => {
+      try {
+        await api('/auth/signup', { method: 'POST', body: { ...f, settings: SETTINGS } });
+        await loadMe(true);
+        Sound.play('celebrate'); confetti(e.submitter);
+        toast(t('Welcome to Al Sharq Hubs!'));
+        location.hash = next;
+      } catch (err) { $('#authErr').textContent = err.message; Sound.play('error'); }
+    });
+  };
+};
+function countrySelect(name, value, { required = false, allowEmpty = true } = {}) {
+  const opts = COUNTRY_LIST.map(c => [c, countryName(c)]).sort((a, b) => a[1].localeCompare(b[1], LOCALE()));
+  const known = !value || COUNTRY_LIST.includes(value);
+  return `<select name="${name}" ${required ? 'required' : ''}>${allowEmpty ? `<option value="">${esc(t('Select a country'))}</option>` : ''}
+    ${!known ? `<option selected value="${esc(value)}">${esc(value)}</option>` : ''}
+    ${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+}
+
+// ---------- home: hubs ----------
+routes[''] = async (_, query) => {
+  const country = query.get('country') || '', q = (query.get('q') || '').trim();
+  const [stats, countries, hubs, events] = await Promise.all([api('/stats'), api('/countries'), api('/hubs'), api('/events')]);
+  const ql = q.toLowerCase();
+  const list = hubs.filter(h => (!country || h.country === country) &&
+    (!ql || [h.name, h.city, h.country, countryName(h.country), h.description].join(' ').toLowerCase().includes(ql)));
+  const mine = (ME.registrations || []).filter(e => !isPast(e.starts_at));
+  const first = ME.user.name.split(' ')[0];
+  app.innerHTML = `
+  <section class="hero">
+    <div class="hero-inner">
+      <div>
+        <p class="eyebrow">${esc(t('Welcome back, {name}', { name: first }))}</p>
+        <h1>${esc(t('All Al Sharq Youth hubs. One place.'))}</h1>
+        <form class="searchbar" id="search" role="search">${ic('search')}
+          <input name="q" value="${esc(q)}" placeholder="${esc(t('Search a hub, city or country…'))}" aria-label="${esc(t('Search'))}" />
+          <button class="btn">${esc(t('Search'))}</button></form>
+      </div>
+      <div class="stats">
+        <div class="stat"><b>${stats.hubs}</b><span>${esc(t('Hubs'))}</span></div>
+        <div class="stat"><b>${stats.countries}</b><span>${esc(t('Countries'))}</span></div>
+        <div class="stat"><b>${stats.upcoming}</b><span>${esc(t('Upcoming events'))}</span></div>
+      </div>
+    </div>
+  </section>
+
+  ${mine.length ? `<section class="section"><div class="section-head"><h2>${esc(t('Your next events'))}</h2><a href="#/profile">${esc(t('See all'))} ${ic('chevron', 'flip')}</a></div>
+    <div class="scroller">${mine.slice(0, 6).map(e => eventCard(e)).join('')}</div></section>` : ''}
+
+  <section class="section">
+    <div class="section-head"><h2>${esc(t('Hubs'))}</h2><span class="muted small">${esc(count(list.length, '{n} hub', '{n} hubs'))}</span></div>
+    <div class="chips" role="tablist" aria-label="${esc(t('Filter by country'))}">
+      <a href="#/${q ? '?q=' + encodeURIComponent(q) : ''}" class="chip ${!country ? 'active' : ''}">${ic('globe')}${esc(t('All countries'))}</a>
+      ${countries.map(c => `<a href="#/?country=${encodeURIComponent(c.country)}${q ? '&q=' + encodeURIComponent(q) : ''}" class="chip ${country === c.country ? 'active' : ''}">
+        ${flag(c.country)}${esc(countryName(c.country))}<span class="chip-count">${c.hubs}</span></a>`).join('')}
+    </div>
+    <div class="grid">${list.map(hubCard).join('') || empty(esc(t('No hubs match your search.')), 'search')}</div>
+  </section>
+
+  <section class="section"><div class="section-head"><h2>${esc(t('Coming up'))}</h2><a href="#/events">${esc(t('All events'))} ${ic('chevron', 'flip')}</a></div>
+    <div class="grid events">${events.filter(e => !country || e.country === country).slice(0, 6).map(e => eventCard(e)).join('') || empty(esc(t('No upcoming events right now.')), 'calendar')}</div>
+  </section>`;
+  $('#search').onsubmit = e => {
+    e.preventDefault();
+    const v = formData(e.target).q.trim();
+    const p = new URLSearchParams(); if (v) p.set('q', v); if (country) p.set('country', country);
+    location.hash = '#/' + (p.toString() ? '?' + p : '');
+  };
+};
+routes.country = name => { location.replace('#/?country=' + name); };
+routes.hubs = (_, query) => { location.replace('#/' + (query.toString() ? '?' + query : '')); };
+
+// ---------- hub ----------
+routes.hub = async id => {
+  const d = await api('/hubs/' + id);
+  const { hub, coordinator, score, events, canManage, myMembership, members } = d;
+  const upcoming = events.filter(e => !isPast(e.starts_at)).reverse(), past = events.filter(e => isPast(e.starts_at));
+  const approved = (members || []).filter(m => m.status === 'approved'), pending = (members || []).filter(m => m.status === 'pending');
+  const action = canManage
+    ? `<span class="manage-badge">${ic(isAdmin() ? 'shield' : 'star')}${esc(isAdmin() ? t('You manage this hub (admin)') : t('You coordinate this hub'))}</span>`
+    : myMembership === 'approved' ? `<button class="btn white" id="leave">${ic('check')}${esc(t('Member'))}</button>`
+    : myMembership === 'pending' ? `<button class="btn white ghosty" id="leave">${ic('clock')}${esc(t('Request pending'))}</button>`
+    : `<button class="btn white" id="join">${ic('plus')}${esc(t('Request to join'))}</button>`;
+  app.innerHTML = `
+  <div class="page-head hub-head-wrap">
+    <div class="inner">
+      <nav class="crumbs"><a href="#/">${esc(t('Hubs'))}</a>${ic('chevron', 'flip')}<a href="#/?country=${encodeURIComponent(hub.country)}">${esc(countryName(hub.country))}</a></nav>
+      <div class="hub-head">
+        <div class="hub-flag lg">${flag(hub.country)}</div>
+        <div class="grow"><h1>${esc(hub.name)}</h1><p>${ic('pin')} ${place(hub.city, hub.country)}</p></div>
+        <div class="score-badge"><b>${score?.score ?? 0}</b><span>${esc(t('Points'))} · #${score?.rank ?? '–'}</span></div>
+        <div>${action}</div>
+      </div>
+    </div>
+  </div>
+  <div class="layout">
+    <div>
+      <div class="tabs" role="tablist" id="tabs">
+        <button role="tab" data-t="upcoming">${esc(t('Upcoming'))} <span class="tab-count">${upcoming.length}</span></button>
+        <button role="tab" data-t="past">${esc(t('Past'))} <span class="tab-count">${past.length}</span></button>
+        ${canManage ? `<button role="tab" data-t="members">${esc(t('Members'))} <span class="tab-count">${approved.length}</span></button>
+          <button role="tab" data-t="requests">${esc(t('Requests'))} <span class="tab-count ${pending.length ? 'hot' : ''}">${pending.length}</span></button>` : ''}
+      </div>
+      ${canManage ? `<div class="row toolbar">
+        <button class="btn" id="addEvent">${ic('calplus')}${esc(t('New event'))}</button>
+        <button class="btn outline" id="addMember">${ic('users')}${esc(t('Add member'))}</button>
+        ${isAdmin() ? `<button class="btn ghost" id="editHub">${ic('edit')}${esc(t('Edit hub'))}</button>` : ''}</div>` : ''}
+      <div id="tabBody"></div>
+    </div>
+    <aside class="side">
+      <div class="card"><h3>${esc(t('About'))}</h3><p class="muted pre">${esc(hub.description || t('No description yet.'))}</p>
+        ${hub.instagram ? `<a class="link-row" target="_blank" rel="noopener noreferrer" href="https://instagram.com/${encodeURIComponent(hub.instagram.replace(/^@/, ''))}">${ic('instagram')}${esc(hub.instagram)}</a>` : ''}</div>
+      <div class="card"><h3>${esc(t('Hub coordinator'))}</h3>${coordinator ? `<div class="person">${avatar(coordinator)}
+        <div><b>${esc(coordinator.name)}</b>
+          <a class="link-row small" href="mailto:${esc(coordinator.email)}">${ic('mail')}${esc(coordinator.email)}</a>
+          ${coordinator.phone ? `<a class="link-row small" href="tel:${esc(coordinator.phone)}">${ic('phone')}${esc(coordinator.phone)}</a>` : ''}</div></div>`
+        : `<p class="muted">${esc(t('Not assigned yet.'))}</p>`}</div>
+      <div class="card"><h3>${esc(t('Activity'))}</h3>
+        <div class="kv"><span>${esc(t('Events held'))}</span><b>${score?.past_events ?? 0}</b></div>
+        <div class="kv"><span>${esc(t('Attendees'))}</span><b>${score?.attendees ?? 0}</b></div>
+        <div class="kv"><span>${esc(t('Members'))}</span><b>${d.membersCount}</b></div>
+        <a class="small" href="#/leaderboard">${esc(t('How scoring works'))}</a></div>
+    </aside>
+  </div>`;
+
+  const body = $('#tabBody');
+  const memberRows = (list, isPending) => list.length ? `<div class="list">${list.map(m => `<div class="card person-row">
+      ${avatar(m)}<div class="grow"><b>${esc(m.name)}</b><div class="small muted">${esc(m.email)}${m.phone ? ' · ' + esc(m.phone) : ''}</div></div>
+      <span class="small muted hide-sm">${esc(fmtShort(m.created_at))}</span>
+      ${isPending ? `<button class="btn sm" data-approve="${m.id}">${ic('check')}${esc(t('Approve'))}</button>` : ''}
+      <button class="btn sm danger" data-remove="${m.id}" data-name="${esc(m.name)}">${esc(isPending ? t('Decline') : t('Remove'))}</button></div>`).join('')}</div>`
+    : empty(esc(isPending ? t('No pending requests.') : t('No members yet.')), 'users');
+  const show = tab => {
+    $$('#tabs button').forEach(b => { b.classList.toggle('active', b.dataset.t === tab); b.setAttribute('aria-selected', b.dataset.t === tab); });
+    body.classList.remove('fade-in'); void body.offsetWidth; body.classList.add('fade-in');
+    body.innerHTML = tab === 'upcoming' ? `<div class="grid events">${upcoming.map(e => eventCard(e, { showHub: false })).join('') || empty(esc(t('No upcoming events — check back soon.')), 'calendar')}</div>`
+      : tab === 'past' ? `<div class="grid events">${past.map(e => eventCard(e, { showHub: false })).join('') || empty(esc(t('No past events yet.')), 'calendar')}</div>`
+      : tab === 'members' ? `<p class="notice">${ic('lock')}${esc(t('Private: only this hub’s coordinator and admins can see the member list.'))}</p>${memberRows(approved, false)}`
+      : memberRows(pending, true);
+    body.querySelectorAll('[data-approve],[data-remove]').forEach(b => b.onclick = async () => {
+      const uid = b.dataset.approve || b.dataset.remove;
+      if (b.dataset.remove && !(await confirmDialog(t('Remove {name} from this hub?', { name: b.dataset.name }), { confirmText: t('Remove'), danger: true }))) return;
+      await api(`/hubs/${hub.id}/members/${uid}`, { method: 'PUT', body: { status: b.dataset.approve ? 'approved' : 'removed' } });
+      toast(b.dataset.approve ? t('Member approved') : t('Removed'));
+      router({ quiet: true, tab });
+    });
+  };
+  $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { Sound.play('tap'); show(b.dataset.t); } };
+  show(router.tab && $(`#tabs [data-t=${router.tab}]`) ? router.tab : 'upcoming');
+
+  $('#join')?.addEventListener('click', ev => withBusy(ev.currentTarget, async () => {
+    await api(`/hubs/${hub.id}/join`, { method: 'POST' }); confetti(ev.currentTarget); Sound.play('celebrate');
+    toast(t('Request sent to the coordinator')); await loadMe(); router({ quiet: true });
+  }));
+  $('#leave')?.addEventListener('click', async () => {
+    if (!(await confirmDialog(myMembership === 'approved' ? t('Leave this hub?') : t('Cancel your join request?'), { danger: true, confirmText: t('Yes') }))) return;
+    await api(`/hubs/${hub.id}/join`, { method: 'DELETE' }); await loadMe(); router({ quiet: true });
+  });
+  $('#addEvent')?.addEventListener('click', () => eventForm(hub.id));
+  $('#addMember')?.addEventListener('click', () => memberForm(hub));
+  $('#editHub')?.addEventListener('click', () => hubForm(hub));
+};
+
+// ---------- events ----------
+routes.events = async (_, query) => {
+  const when = query.get('when') || 'upcoming', country = query.get('country') || '';
+  const [events, countries] = await Promise.all([api(`/events?when=${when}${country ? '&country=' + encodeURIComponent(country) : ''}`), api('/countries')]);
+  app.innerHTML = `<div class="page-head"><div class="inner"><h1>${esc(t('Events'))}</h1><p>${esc(t('Every activity from every hub, in one place.'))}</p></div></div>
+    <div class="toolbar row">
+      <div class="seg" role="group">${[['upcoming', 'Upcoming'], ['past', 'Past'], ['all', 'All']].map(([v, l]) =>
+        `<button data-when="${v}" class="${when === v ? 'active' : ''}">${esc(t(l))}</button>`).join('')}</div>
+      <select class="input" id="fCountry" aria-label="${esc(t('Country'))}"><option value="">${esc(t('All countries'))}</option>
+        ${countries.map(c => `<option value="${esc(c.country)}" ${c.country === country ? 'selected' : ''}>${esc(countryName(c.country))}</option>`).join('')}</select>
+      <span class="muted small">${esc(count(events.length, '{n} event', '{n} events'))}</span>
+    </div>
+    <div class="grid events">${events.map(e => eventCard(e)).join('') || empty(esc(t('No events match these filters.')), 'calendar')}</div>`;
+  const go = w => { location.hash = `#/events?when=${w}${$('#fCountry').value ? '&country=' + encodeURIComponent($('#fCountry').value) : ''}`; };
+  $$('[data-when]').forEach(b => b.onclick = () => go(b.dataset.when));
+  $('#fCountry').onchange = () => go(when);
+};
+
+routes.event = async id => {
+  const { event: e, registered, canManage, attendees, coordinator } = await api('/events/' + id);
+  const past = isPast(e.starts_at), full = e.capacity && e.registered_count >= e.capacity;
+  const spots = e.capacity ? Math.max(0, e.capacity - e.registered_count) : null;
+  const action = past ? `<button class="btn block" disabled>${esc(t('This event has ended'))}</button>`
+    : registered ? `<div class="notice ok">${ic('check')}${esc(t('You’re registered. See you there!'))}</div>
+        ${e.attend_link ? `<a class="btn block" href="${esc(e.attend_link)}" target="_blank" rel="noopener noreferrer">${ic('external')}${esc(t('Open the link to attend'))}</a>` : ''}
+        <button class="btn block outline" id="ics">${ic('calplus')}${esc(t('Add to calendar'))}</button>
+        <button class="btn block ghost danger-text" id="unreg">${esc(t('Cancel my registration'))}</button>`
+    : full ? `<button class="btn block" disabled>${esc(t('This event is full'))}</button>`
+    : `<button class="btn block lg" id="reg">${ic('check')}${esc(t('Register'))}</button>
+       ${e.has_attend_link ? `<p class="small muted center">${ic('lock')} ${esc(t('The link to attend is shared after you register.'))}</p>` : ''}`;
+  app.innerHTML = `
+  <div class="event-hero ${e.poster_url ? 'has-poster' : ''}">
+    ${e.poster_url ? `<div class="event-hero-bg" style="background-image:url('${esc(e.poster_url)}')"></div>` : ''}
+    <div class="inner">
+      <nav class="crumbs"><a href="#/hub/${e.hub_id}">${flag(e.country)} ${esc(e.hub_name)}</a>${ic('chevron', 'flip')}<span>${esc(t('Event'))}</span></nav>
+      <div class="event-hero-grid">
+        ${e.poster_url ? `<button class="poster-full" id="posterBtn" aria-label="${esc(t('View poster'))}"><img src="${esc(e.poster_url)}" alt="${esc(t('Event poster'))}" /></button>` : ''}
+        <div>
+          <div class="meta">${e.category ? pill(t(e.category), 'on-dark') : ''}${eventStatus(e)}${e.members_only ? pill(t('Members only'), 'gold', 'lock') : ''}</div>
+          <h1>${esc(e.title)}</h1>
+          <p class="hero-sub">${ic('calendar')} ${esc(fmtDay(e.starts_at))}</p>
+          <p class="hero-sub">${ic('clock')} ${esc(fmtTime(e.starts_at))}${e.ends_at ? ' – ' + esc(fmtTime(e.ends_at)) : ''}</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="layout">
+    <div class="card">
+      <h3>${esc(t('About this event'))}</h3>
+      <p class="pre">${esc(e.description || t('No description yet.'))}</p>
+      <div class="facts">
+        <div class="fact">${ic('pin')}<div><span>${esc(t('Location'))}</span><b>${esc(e.location || t('To be announced'))}</b></div></div>
+        <div class="fact">${ic('users')}<div><span>${esc(t('Registered'))}</span><b>${e.registered_count}${e.capacity ? ` / ${e.capacity}` : ''}</b>
+          ${spots !== null && !past ? `<small>${esc(count(spots, '{n} spot left', '{n} spots left'))}</small>` : ''}</div></div>
+        <div class="fact">${ic('link')}<div><span>${esc(t('Link to attend'))}</span><b>${e.attend_link
+          ? `<a href="${esc(e.attend_link)}" target="_blank" rel="noopener noreferrer">${esc(new URL(e.attend_link).hostname)}</a>`
+          : esc(e.has_attend_link ? t('Shared after you register') : t('None'))}</b></div></div>
+      </div>
+      ${e.capacity ? `<div class="bar cap"><i style="width:${Math.min(100, (e.registered_count / e.capacity) * 100)}%"></i></div>` : ''}
+      ${canManage ? `<div class="row toolbar"><button class="btn outline" id="edit">${ic('edit')}${esc(t('Edit event'))}</button>
+        <button class="btn danger" id="del">${ic('trash')}${esc(t('Delete'))}</button></div>` : ''}
+    </div>
+    <aside class="side">
+      <div class="card action-card">${action}<button class="btn block ghost" id="share">${ic('share')}${esc(t('Share'))}</button></div>
+      ${coordinator ? `<div class="card"><h3>${esc(t('Questions?'))}</h3><div class="person">${avatar(coordinator)}
+        <div><b>${esc(coordinator.name)}</b><div class="small muted">${esc(t('Hub coordinator'))}</div>
+        <a class="link-row small" href="mailto:${esc(coordinator.email)}">${ic('mail')}${esc(coordinator.email)}</a></div></div></div>` : ''}
+    </aside>
+  </div>
+  ${canManage ? `<section class="section"><div class="section-head"><h2>${esc(t('Registrations'))} <span class="tab-count">${attendees.length}</span></h2>
+      ${attendees.length ? `<button class="btn ghost sm" id="csv">${ic('download')}${esc(t('Export CSV'))}</button>` : ''}</div>
+    ${attendees.length ? `<div class="list">${attendees.map(a => `<div class="card person-row">${avatar(a)}<div class="grow"><b>${esc(a.name)}</b>
+      <div class="small muted">${esc(a.email)}${a.phone ? ' · ' + esc(a.phone) : ''}</div></div><span class="small muted">${esc(fmtShort(a.created_at))}</span></div>`).join('')}</div>`
+      : empty(esc(t('No registrations yet.')), 'users')}</section>` : ''}`;
+
+  $('#reg')?.addEventListener('click', ev => withBusy(ev.currentTarget, async () => {
+    try {
+      await api(`/events/${id}/register`, { method: 'POST' });
+      confetti(ev.currentTarget); Sound.play('celebrate'); toast(t('You’re registered!'));
+      await loadMe(); router({ quiet: true });
+    } catch (err) { toast(err.message, 'error'); }
+  }));
+  $('#unreg')?.addEventListener('click', async () => {
+    if (!(await confirmDialog(t('Cancel your registration for this event?'), { danger: true, confirmText: t('Cancel registration') }))) return;
+    await api(`/events/${id}/register`, { method: 'DELETE' }); toast(t('Registration cancelled'), 'info'); await loadMe(); router({ quiet: true });
+  });
+  $('#ics')?.addEventListener('click', () => downloadICS(e));
+  $('#share').onclick = async () => {
+    const url = location.href;
+    try {
+      if (navigator.share) await navigator.share({ title: e.title, url });
+      else { await navigator.clipboard.writeText(url); toast(t('Link copied')); }
+    } catch { /* cancelled */ }
+  };
+  $('#posterBtn')?.addEventListener('click', () => modal(e.title, `<img class="poster-view" src="${esc(e.poster_url)}" alt="${esc(t('Event poster'))}" />`, null, { wide: true }));
+  $('#edit')?.addEventListener('click', () => eventForm(e.hub_id, e));
+  $('#del')?.addEventListener('click', async () => {
+    if (!(await confirmDialog(t('Delete this event? Registrations will be removed too.'), { danger: true, confirmText: t('Delete') }))) return;
+    await api('/events/' + id, { method: 'DELETE' }); toast(t('Event deleted')); location.hash = '#/hub/' + e.hub_id;
+  });
+  $('#csv')?.addEventListener('click', () => {
+    const rows = [['Name', 'Email', 'Phone', 'Registered at'], ...attendees.map(a => [a.name, a.email, a.phone || '', a.created_at])];
+    const csv = '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    downloadFile(csv, `${e.title.replace(/[^\w\- ]+/g, '').trim() || 'event'} - registrations.csv`, 'text/csv');
+  });
+};
+function downloadFile(content, filename, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type }));
+  a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function downloadICS(e) {
+  const stamp = s => toDate(s).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const end = e.ends_at || new Date(toDate(e.starts_at).getTime() + 2 * 36e5).toISOString().slice(0, 19).replace('T', ' ');
+  const escI = s => String(s || '').replace(/[\\;,]/g, m => '\\' + m).replace(/\n/g, '\\n');
+  const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Al Sharq Hubs//EN', 'BEGIN:VEVENT',
+    `UID:event-${e.id}@alsharq-hubs`, `DTSTAMP:${stamp(new Date().toISOString().slice(0, 19).replace('T', ' '))}`,
+    `DTSTART:${stamp(e.starts_at)}`, `DTEND:${stamp(end)}`, `SUMMARY:${escI(e.title)}`,
+    `DESCRIPTION:${escI((e.description || '') + (e.attend_link ? '\n' + e.attend_link : ''))}`,
+    `LOCATION:${escI(e.location || e.attend_link || '')}`, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  downloadFile(ics, 'event.ics', 'text/calendar');
+}
+
+// ---------- leaderboard ----------
+routes.leaderboard = async () => {
+  const { rules, hubs } = await api('/leaderboard');
+  const max = Math.max(1, ...hubs.map(h => h.score));
+  const [a, b, c] = hubs;
+  const pod = (h, place, cls) => h ? `<a class="card pod ${cls}" href="#/hub/${h.id}"><div class="pod-place">${place}</div>
+    <div class="hub-flag">${flag(h.country)}</div><h3>${esc(h.name)}</h3><div class="muted small">${esc(countryName(h.country))}</div>
+    <div class="pts">${h.score}</div><div class="small muted">${esc(t('points'))}</div></a>` : '<div></div>';
+  app.innerHTML = `<div class="page-head"><div class="inner"><h1>${esc(t('Most active hubs'))}</h1>
+    <p>${esc(t('Each event a hub has held earns {a} points, plus {b} point for every person who attended.', { a: rules.perEvent, b: rules.perAttendee }))}</p></div></div>
+    <div class="podium">${pod(b, 2, 'p2')}${pod(a, 1, 'p1')}${pod(c, 3, 'p3')}</div>
+    <div class="table-wrap"><table><thead><tr><th>#</th><th>${esc(t('Hub'))}</th><th>${esc(t('Events held'))}</th><th class="hide-sm">${esc(t('Attendees'))}</th><th class="w-40">${esc(t('Score'))}</th></tr></thead><tbody>
+    ${hubs.map(h => `<tr><td><b>${h.rank}</b></td><td><a class="hub-link" href="#/hub/${h.id}">${flag(h.country)}<span><b>${esc(h.name)}</b><small class="muted">${esc(countryName(h.country))}</small></span></a></td>
+      <td>${h.past_events}</td><td class="hide-sm">${h.attendees}</td>
+      <td><div class="score-cell"><div class="bar"><i style="width:${(h.score / max) * 100}%"></i></div><b>${h.score}</b></div></td></tr>`).join('')}
+    </tbody></table></div>`;
+};
+
+// ---------- profile ----------
+routes.profile = async () => {
+  await loadMe();
+  const { user: u, memberships, coordinating, registrations } = ME;
+  const upcoming = registrations.filter(e => !isPast(e.starts_at)), past = registrations.filter(e => isPast(e.starts_at));
+  app.innerHTML = `
+  <div class="page-head profile-head"><div class="inner">
+    <div class="hub-head">
+      <label class="avatar-edit" title="${esc(t('Change photo'))}">${avatar(u, 'xl')}<span class="cam">${ic('camera')}</span>
+        <input type="file" accept="image/*" id="avatarInput" hidden /></label>
+      <div class="grow"><h1>${esc(u.name)}</h1><p>${esc(u.email)}</p><div class="row">${roleBadge(u.role) || `<span class="role-badge">${ic('user')}${esc(t('Member'))}</span>`}
+        <span class="small on-dark-muted">${esc(t('Joined {date}', { date: fmtShort(u.created_at) }))}</span></div></div>
+      <a class="btn white" href="#/settings">${ic('settings')}${esc(t('Settings'))}</a>
+    </div></div></div>
+
+  <div class="layout">
+    <div>
+      <div class="tabs" id="ptabs">
+        <button data-t="events" class="active">${esc(t('My events'))} <span class="tab-count">${upcoming.length}</span></button>
+        <button data-t="hubs">${esc(t('My hubs'))} <span class="tab-count">${memberships.length}</span></button>
+        <button data-t="edit">${esc(t('Edit profile'))}</button>
+        <button data-t="security">${esc(t('Security'))}</button>
+      </div>
+      <div id="pbody"></div>
+    </div>
+    <aside class="side">
+      <div class="card"><h3>${esc(t('About me'))}</h3><p class="muted pre">${esc(u.bio || t('Add a short bio from Edit profile.'))}</p>
+        ${u.country ? `<div class="link-row">${flag(u.country)} ${place(u.city, u.country)}</div>` : ''}
+        ${u.phone ? `<div class="link-row">${ic('phone')}${esc(u.phone)}</div>` : ''}</div>
+      ${coordinating.length ? `<div class="card"><h3>${esc(t('Hubs you coordinate'))}</h3>${coordinating.map(h => `<a class="link-row" href="#/hub/${h.id}">${flag(h.country)}${esc(h.name)}</a>`).join('')}</div>` : ''}
+    </aside>
+  </div>`;
+  const body = $('#pbody');
+  const show = tab => {
+    $$('#ptabs button').forEach(b => b.classList.toggle('active', b.dataset.t === tab));
+    body.classList.remove('fade-in'); void body.offsetWidth; body.classList.add('fade-in');
+    if (tab === 'events') body.innerHTML = `<h3 class="sub">${esc(t('Upcoming'))}</h3><div class="grid events">${upcoming.map(e => eventCard(e)).join('') ||
+        empty(esc(t('You haven’t registered for anything yet.')), 'calendar', `<a class="btn sm" href="#/events">${esc(t('Browse events'))}</a>`)}</div>
+      ${past.length ? `<h3 class="sub">${esc(t('Past'))}</h3><div class="grid events">${past.map(e => eventCard(e)).join('')}</div>` : ''}`;
+    if (tab === 'hubs') body.innerHTML = `<div class="grid">${memberships.map(h => `<a class="card hub-card" href="#/hub/${h.id}"><div class="hub-card-top">
+        <div class="hub-flag">${flag(h.country)}</div><div class="grow"><h3>${esc(h.name)}</h3><div class="muted small">${place(h.city, h.country)}</div></div></div>
+        <div class="meta">${h.status === 'approved' ? pill(t('Member'), 'ok', 'check') : pill(t('Pending approval'), 'grey', 'clock')}</div></a>`).join('') ||
+        empty(esc(t('You’re not a member of a hub yet.')), 'users', `<a class="btn sm" href="#/">${esc(t('Explore hubs'))}</a>`)}</div>`;
+    if (tab === 'edit') {
+      body.innerHTML = `<form class="card form" id="pf">
+        <label>${esc(t('Full name'))}<input name="name" required value="${esc(u.name)}" /></label>
+        <div class="two"><label>${esc(t('Country'))}${countrySelect('country', u.country || '')}</label>
+          <label>${esc(t('City'))}<input name="city" value="${esc(u.city || '')}" /></label></div>
+        <label>${esc(t('Phone'))}<input name="phone" type="tel" value="${esc(u.phone || '')}" /></label>
+        <label>${esc(t('Bio'))}<textarea name="bio" rows="4" maxlength="600" placeholder="${esc(t('Tell people a little about yourself'))}">${esc(u.bio || '')}</textarea></label>
+        <label>${esc(t('Email'))}<input value="${esc(u.email)}" disabled /><span class="hint">${esc(t('Contact an admin to change your email.'))}</span></label>
+        <div class="error" id="pErr"></div>
+        <div class="row end">${u.avatar_url ? `<button type="button" class="btn ghost" id="rmAvatar">${esc(t('Remove photo'))}</button>` : ''}<button class="btn">${esc(t('Save changes'))}</button></div></form>`;
+      $('#pf').onsubmit = ev => { ev.preventDefault(); withBusy(ev.submitter, async () => {
+        try { await api('/me', { method: 'PUT', body: formData(ev.target) }); await loadMe(); toast(t('Profile saved')); renderShell(); router({ quiet: true, tab: 'edit' }); }
+        catch (err) { $('#pErr').textContent = err.message; Sound.play('error'); }
+      }); };
+      $('#rmAvatar')?.addEventListener('click', async () => { await api('/me', { method: 'PUT', body: { avatar: '' } }); await loadMe(); renderShell(); router({ quiet: true, tab: 'edit' }); });
+    }
+    if (tab === 'security') {
+      body.innerHTML = `<form class="card form" id="pwf"><h3>${esc(t('Change password'))}</h3>
+        <label>${esc(t('Current password'))}<input name="current" type="password" required autocomplete="current-password" /></label>
+        <label>${esc(t('New password'))}<input name="next" type="password" required minlength="8" autocomplete="new-password" /><span class="hint">${esc(t('At least 8 characters.'))}</span></label>
+        <div class="error" id="pwErr"></div><div class="row end"><button class="btn">${esc(t('Update password'))}</button></div></form>
+        <div class="card danger-zone"><h3>${esc(t('Delete account'))}</h3><p class="muted">${esc(t('This permanently deletes your account, memberships and registrations.'))}</p>
+          <div class="row end"><button class="btn danger" id="delMe">${ic('trash')}${esc(t('Delete my account'))}</button></div></div>`;
+      $('#pwf').onsubmit = ev => { ev.preventDefault(); withBusy(ev.submitter, async () => {
+        try { await api('/me/password', { method: 'PUT', body: formData(ev.target) }); ev.target.reset(); toast(t('Password updated')); }
+        catch (err) { $('#pwErr').textContent = err.message; Sound.play('error'); }
+      }); };
+      $('#delMe').onclick = () => modal(t('Delete account'), `<form class="form" id="dmf"><p class="muted">${esc(t('Enter your password to confirm. This cannot be undone.'))}</p>
+        <label>${esc(t('Password'))}<input name="password" type="password" required /></label><div class="error" id="dmErr"></div>
+        <button class="btn danger-solid">${esc(t('Delete my account'))}</button></form>`, (box, close) => {
+        $('#dmf', box).onsubmit = async ev => { ev.preventDefault();
+          try { await api('/me', { method: 'DELETE', body: formData(ev.target) }); close(); ME = { user: null }; renderShell(); location.hash = '#/login'; toast(t('Your account was deleted.'), 'info'); }
+          catch (err) { $('#dmErr', box).textContent = err.message; Sound.play('error'); } };
+      });
+    }
+  };
+  $('#ptabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { Sound.play('tap'); show(b.dataset.t); } };
+  show(router.tab || 'events');
+  $('#avatarInput').onchange = async ev => {
+    const file = ev.target.files[0]; if (!file) return;
+    try {
+      const data = await readImage(file, { max: 320, quality: 0.85, square: true });
+      await api('/me', { method: 'PUT', body: { avatar: data } });
+      await loadMe(); renderShell(); toast(t('Photo updated')); router({ quiet: true });
+    } catch (err) { toast(err.message, 'error'); }
+  };
+};
+
+// ---------- settings ----------
+routes.settings = () => {
+  const opt = (group, value, label, icon, desc = '') => `<button type="button" class="opt-card ${SETTINGS[group] === value ? 'active' : ''}" data-set="${group}" data-val="${value}" aria-pressed="${SETTINGS[group] === value}">
+    ${icon ? `<span class="opt-ic">${icon}</span>` : ''}<span class="opt-label">${label}</span>${desc ? `<span class="opt-desc">${esc(desc)}</span>` : ''}</button>`;
+  const toggle = (key, label, desc, icon) => `<div class="setting-row"><span class="opt-ic">${ic(icon)}</span><div class="grow"><b>${esc(label)}</b><div class="small muted">${esc(desc)}</div></div>
+    <button type="button" class="switch ${SETTINGS[key] ? 'on' : ''}" role="switch" aria-checked="${!!SETTINGS[key]}" data-toggle="${key}" aria-label="${esc(label)}"><span></span></button></div>`;
+  app.innerHTML = `<div class="page-head"><div class="inner">
+    ${ME.user ? '' : `<nav class="crumbs"><a href="#/login">${ic('back', 'flip')}${esc(t('Back to sign in'))}</a></nav>`}
+    <h1>${esc(t('Settings'))}</h1><p>${esc(t('Make Al Sharq Hubs work the way you like.'))}</p></div></div>
+  <div class="settings">
+    <section class="card"><h3>${ic('globe')}${esc(t('Language'))}</h3>
+      <div class="opt-grid">${opt('lang', 'en', 'English', '<b class="lang-glyph">En</b>')}${opt('lang', 'ar', 'العربية', '<b class="lang-glyph">ع</b>')}${opt('lang', 'tr', 'Türkçe', '<b class="lang-glyph">Tr</b>')}</div></section>
+    <section class="card"><h3>${ic('sun')}${esc(t('Appearance'))}</h3>
+      <div class="opt-grid">${opt('theme', 'light', esc(t('Light')), ic('sun'))}${opt('theme', 'dark', esc(t('Dark')), ic('moon'))}${opt('theme', 'system', esc(t('System')), ic('monitor'), t('Follows your device'))}</div></section>
+    <section class="card"><h3>${ic('eye')}${esc(t('Colour-blind mode'))}</h3>
+      <p class="small muted">${esc(t('Uses colours that are easier to tell apart, and adds icons and underlines so nothing relies on colour alone.'))}</p>
+      <div class="opt-grid">${opt('cb', 'off', esc(t('Off')), ic('x'))}${opt('cb', 'rg', esc(t('Red–green')), '<span class="swatches"><i style="background:#0072B2"></i><i style="background:#E69F00"></i></span>', t('Protanopia / deuteranopia'))}
+        ${opt('cb', 'by', esc(t('Blue–yellow')), '<span class="swatches"><i style="background:#D81B60"></i><i style="background:#00897B"></i></span>', t('Tritanopia'))}</div>
+      <div class="cb-preview">${pill(t('Open'), 'ok', 'check')}${pill(t('Full'), 'warn', 'x')}${pill(t('Members only'), 'gold', 'lock')}<span class="link-sample">${esc(t('Example link'))}</span></div></section>
+    <section class="card">
+      ${toggle('sound', t('Sound effects'), t('Gentle sounds for taps, success and errors.'), 'volume')}
+      ${toggle('motion', t('Animations'), t('Turn off to reduce motion across the app.'), 'sparkle')}
+    </section>
+    ${ME.user ? `<section class="card"><h3>${ic('user')}${esc(t('Account'))}</h3><div class="row">
+      <a class="btn outline" href="#/profile">${ic('edit')}${esc(t('Edit profile'))}</a><button class="btn ghost" id="setLogout">${ic('logout')}${esc(t('Sign out'))}</button></div></section>` : ''}
+  </div>`;
+  $$('[data-set]').forEach(b => b.onclick = async () => {
+    Sound.play('toggle');
+    await updateSettings({ [b.dataset.set]: b.dataset.val });
+    if (b.dataset.set !== 'lang') { $$(`[data-set=${b.dataset.set}]`).forEach(x => { x.classList.toggle('active', x === b); x.setAttribute('aria-pressed', x === b); }); }
+  });
+  $$('[data-toggle]').forEach(b => b.onclick = () => {
+    const key = b.dataset.toggle, v = !SETTINGS[key];
+    updateSettings({ [key]: v });
+    b.classList.toggle('on', v); b.setAttribute('aria-checked', v);
+    if (key === 'sound' && v) Sound.play('success'); else Sound.play('toggle');
+  });
+  $('#setLogout')?.addEventListener('click', () => $('#logoutBtn')?.click());
+};
+
+// ---------- admin ----------
+routes.admin = async (_, query) => {
+  if (!isAdmin()) { app.innerHTML = empty(esc(t('Admins only.')), 'lock'); return; }
+  const tab = query.get('tab') || 'overview';
+  const d = await api('/admin/overview');
+  const tabs = [['overview', 'Overview'], ['hubs', 'Hubs'], ['requests', 'Join requests']];
+  if (isSuper()) tabs.push(['accounts', 'Accounts']);
+  app.innerHTML = `<div class="page-head"><div class="inner"><h1>${esc(t('Admin'))}</h1>
+    <p>${esc(isSuper() ? t('Super admin: full access to hubs, accounts and roles.') : t('Create hubs, add members and manage events.'))}</p></div></div>
+    <div class="tabs" id="atabs">${tabs.map(([k, l]) => `<a href="#/admin?tab=${k}" class="${tab === k ? 'active' : ''}">${esc(t(l))}${k === 'requests' && d.pending.length ? ` <span class="tab-count hot">${d.pending.length}</span>` : ''}</a>`).join('')}</div>
+    <div id="abody"></div>`;
+  const body = $('#abody');
+
+  if (tab === 'overview') {
+    const T = d.totals;
+    body.innerHTML = `<div class="kpis">
+      ${[['grid', d.hubs.length, 'Hubs'], ['globe', new Set(d.hubs.map(h => h.country)).size, 'Countries'], ['users', T.users, 'Accounts'],
+        ['star', T.members, 'Hub members'], ['calendar', T.upcoming, 'Upcoming events'], ['check', T.registrations, 'Registrations']]
+        .map(([i, v, l]) => `<div class="card kpi">${ic(i)}<b>${v}</b><span>${esc(t(l))}</span></div>`).join('')}</div>
+      <div class="row toolbar"><button class="btn" id="newHub">${ic('plus')}${esc(t('New hub'))}</button>
+        ${isSuper() ? `<a class="btn outline" href="#/admin?tab=accounts">${ic('shield')}${esc(t('Manage admins'))}</a>` : ''}</div>
+      <div class="section-head"><h2>${esc(t('Top hubs'))}</h2></div>
+      <div class="grid">${[...d.hubs].sort((a, b) => a.rank - b.rank).slice(0, 4).map(h => hubCard({ ...h, upcoming: undefined })).join('')}</div>`;
+    $('#newHub').onclick = () => hubForm(null);
+  }
+
+  if (tab === 'hubs') {
+    body.innerHTML = `<div class="row toolbar"><button class="btn" id="newHub">${ic('plus')}${esc(t('New hub'))}</button>
+      <div class="search-input">${ic('search')}<input class="input" id="hq" placeholder="${esc(t('Search hubs…'))}" /></div></div>
+      <div class="table-wrap"><table><thead><tr><th>${esc(t('Hub'))}</th><th>${esc(t('Coordinator'))}</th><th>${esc(t('Members'))}</th><th>${esc(t('Events'))}</th><th>${esc(t('Score'))}</th><th></th></tr></thead>
+      <tbody id="hbody"></tbody></table></div>`;
+    const draw = () => {
+      const q = $('#hq').value.toLowerCase();
+      $('#hbody').innerHTML = d.hubs.filter(h => !q || [h.name, h.city, h.country, countryName(h.country)].join(' ').toLowerCase().includes(q)).map(h => `<tr>
+        <td><a class="hub-link" href="#/hub/${h.id}">${flag(h.country)}<span><b>${esc(h.name)}</b><small class="muted">${place(h.city, h.country)}</small></span></a></td>
+        <td>${h.coordinator_name ? `${esc(h.coordinator_name)}<div class="small muted">${esc(h.coordinator_email)}</div>` : `<span class="muted">${esc(t('Not assigned'))}</span>`}</td>
+        <td>${h.members_count}</td><td>${h.events_count}</td><td>${pill('#' + h.rank + ' · ' + h.score, 'gold')}</td>
+        <td><div class="row nowrap end"><button class="icon-btn" data-edit="${h.id}" aria-label="${esc(t('Edit'))}" title="${esc(t('Edit'))}">${ic('edit')}</button>
+          <button class="icon-btn danger-text" data-del="${h.id}" data-name="${esc(h.name)}" aria-label="${esc(t('Delete'))}" title="${esc(t('Delete'))}">${ic('trash')}</button></div></td></tr>`).join('')
+        || `<tr><td colspan="6">${empty(esc(t('No hubs match your search.')), 'search')}</td></tr>`;
+      body.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => hubForm(d.hubs.find(h => h.id === Number(b.dataset.edit))));
+      body.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+        if (!(await confirmDialog(t('Delete {name} with all its events and memberships? This cannot be undone.', { name: b.dataset.name }), { danger: true, confirmText: t('Delete hub') }))) return;
+        await api('/admin/hubs/' + b.dataset.del, { method: 'DELETE' }); toast(t('Hub deleted')); router({ quiet: true });
+      });
+    };
+    $('#hq').oninput = draw; draw();
+    $('#newHub').onclick = () => hubForm(null);
+  }
+
+  if (tab === 'requests') {
+    body.innerHTML = d.pending.length ? `<div class="list">${d.pending.map(p => `<div class="card person-row">
+      ${avatar(p)}<div class="grow"><b>${esc(p.name)}</b><div class="small muted">${esc(p.email)}</div></div>
+      <a class="small" href="#/hub/${p.hub_id}">${esc(p.hub_name)}</a><span class="small muted hide-sm">${esc(fmtShort(p.created_at))}</span>
+      <button class="btn sm" data-ok="${p.hub_id}:${p.user_id}">${ic('check')}${esc(t('Approve'))}</button>
+      <button class="btn sm danger" data-no="${p.hub_id}:${p.user_id}">${esc(t('Decline'))}</button></div>`).join('')}</div>` : empty(esc(t('No pending requests.')), 'check');
+    body.querySelectorAll('[data-ok],[data-no]').forEach(b => b.onclick = async () => {
+      const [h, u] = (b.dataset.ok || b.dataset.no).split(':');
+      await api(`/hubs/${h}/members/${u}`, { method: 'PUT', body: { status: b.dataset.ok ? 'approved' : 'removed' } });
+      toast(b.dataset.ok ? t('Member approved') : t('Request declined')); router({ quiet: true });
+    });
+  }
+
+  if (tab === 'accounts' && isSuper()) {
+    const users = await api('/admin/users');
+    const roleFilter = query.get('role') || '';
+    body.innerHTML = `<div class="row toolbar">
+      <div class="search-input">${ic('search')}<input class="input" id="uq" placeholder="${esc(t('Search by name, email or country…'))}" /></div>
+      <div class="seg">${[['', 'All'], ['super_admin', 'Super admins'], ['admin', 'Admins'], ['coordinator', 'Coordinators'], ['user', 'Members']].map(([v, l]) =>
+        `<a href="#/admin?tab=accounts${v ? '&role=' + v : ''}" class="${roleFilter === v ? 'active' : ''}">${esc(t(l))}</a>`).join('')}</div>
+      <span class="muted small" id="ucount"></span></div>
+      <p class="notice">${ic('info')}${esc(t('Admins can create hubs, add members and manage events. Only super admins can manage accounts and roles.'))}</p>
+      <div class="table-wrap"><table><thead><tr><th>${esc(t('Person'))}</th><th class="hide-sm">${esc(t('Country'))}</th><th class="hide-sm">${esc(t('Hubs'))}</th><th>${esc(t('Role'))}</th><th></th></tr></thead><tbody id="ubody"></tbody></table></div>`;
+    const draw = () => {
+      const q = $('#uq').value.toLowerCase();
+      const list = users.filter(u => (!roleFilter || u.role === roleFilter) && (!q || [u.name, u.email, u.country, countryName(u.country)].join(' ').toLowerCase().includes(q)));
+      $('#ucount').textContent = count(list.length, '{n} account', '{n} accounts');
+      $('#ubody').innerHTML = list.map(u => `<tr><td><div class="person">${avatar(u, 'sm')}<div><b>${esc(u.name)}</b><div class="small muted">${esc(u.email)}</div></div></div></td>
+        <td class="hide-sm">${u.country ? `${flag(u.country)} ${esc(countryName(u.country))}` : '<span class="muted">—</span>'}</td>
+        <td class="small hide-sm">${esc(u.hubs || '—')}</td>
+        <td>${u.id === ME.user.id ? roleBadge(u.role) : `<select class="input role-select" data-role="${u.id}" aria-label="${esc(t('Role'))}">
+          ${['user', 'coordinator', 'admin', 'super_admin'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${esc(ROLE_LABEL(r))}</option>`).join('')}</select>`}</td>
+        <td>${u.id === ME.user.id || u.role === 'super_admin' ? '' : `<button class="icon-btn danger-text" data-udel="${u.id}" data-name="${esc(u.name)}" aria-label="${esc(t('Delete'))}">${ic('trash')}</button>`}</td></tr>`).join('')
+        || `<tr><td colspan="5">${empty(esc(t('No accounts match.')), 'search')}</td></tr>`;
+      body.querySelectorAll('[data-role]').forEach(s => s.onchange = async () => {
+        const u = users.find(x => x.id === Number(s.dataset.role)), prev = u.role, next = s.value;
+        const big = ['admin', 'super_admin'].includes(next) || ['admin', 'super_admin'].includes(prev);
+        if (big && !(await confirmDialog(t('Change {name}’s role from {a} to {b}?', { name: u.name, a: ROLE_LABEL(prev), b: ROLE_LABEL(next) }), { confirmText: t('Change role') }))) { s.value = prev; return; }
+        try { await api('/admin/users/' + u.id, { method: 'PUT', body: { role: next } }); u.role = next; toast(t('Role updated')); draw(); }
+        catch (err) { toast(err.message, 'error'); s.value = prev; }
+      });
+      body.querySelectorAll('[data-udel]').forEach(b => b.onclick = async () => {
+        if (!(await confirmDialog(t('Permanently delete {name}’s account?', { name: b.dataset.name }), { danger: true, confirmText: t('Delete account') }))) return;
+        await api('/admin/users/' + b.dataset.udel, { method: 'DELETE' }); toast(t('Account deleted')); router({ quiet: true });
+      });
+    };
+    $('#uq').oninput = draw; draw();
+  }
+};
+
+// =====================================================================
+// Forms
+// =====================================================================
+function userPicker(container, { onPick, placeholder }) {
+  container.innerHTML = `<div class="picker"><div class="search-input">${ic('search')}<input class="input" placeholder="${esc(placeholder)}" autocomplete="off" /></div>
+    <div class="picker-results" hidden></div></div>`;
+  const input = $('input', container), res = $('.picker-results', container);
+  let timer;
+  input.oninput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const q = input.value.trim();
+      if (q.length < 2) { res.hidden = true; return; }
+      const list = await api('/users/search?q=' + encodeURIComponent(q)).catch(() => []);
+      res.hidden = false;
+      res.innerHTML = list.length ? list.map(u => `<button type="button" class="picker-item" data-id="${u.id}">${avatar(u, 'sm')}<span><b>${esc(u.name)}</b><small class="muted">${esc(u.email)}</small></span></button>`).join('')
+        : `<div class="picker-empty">${esc(t('No registered account found. They need to sign up first.'))}</div>`;
+      res.querySelectorAll('[data-id]').forEach(b => b.onclick = () => { res.hidden = true; input.value = ''; onPick(list.find(u => u.id === Number(b.dataset.id))); });
+    }, 200);
+  };
 }
 
 function memberForm(hub) {
-  modal(`Add member to ${hub.name}`, `<form class="form" id="mf">
-    <p class="muted small" style="margin:0">If they already have an account, their email is enough. Otherwise an account is created for them with a temporary password.</p>
-    <label>Email<input name="email" type="email" required /></label>
-    <label>Full name<input name="name" placeholder="Needed for new accounts" /></label>
-    <div class="two"><label>Phone<input name="phone" /></label><label>Country<input name="country" value="${esc(hub.country)}" /></label></div>
-    <div class="error" id="mErr"></div><button class="btn">Add to hub</button></form>`, (box, close) => {
-    $('#mf', box).onsubmit = async e => {
-      e.preventDefault();
+  modal(t('Add member to {hub}', { hub: hub.name }), `
+    <p class="muted small">${esc(t('Search for people who already have an account. New people need to sign up first.'))}</p>
+    <div id="pickerBox"></div><div id="picked"></div>`, (box, close) => {
+    userPicker($('#pickerBox', box), {
+      placeholder: t('Search by name or email…'),
+      onPick: u => {
+        $('#picked', box).innerHTML = `<div class="card person-row picked">${avatar(u)}<div class="grow"><b>${esc(u.name)}</b><div class="small muted">${esc(u.email)}</div></div>
+          <button class="btn" id="confirmAdd">${ic('plus')}${esc(t('Add'))}</button></div>`;
+        $('#confirmAdd', box).onclick = ev => withBusy(ev.currentTarget, async () => {
+          try { await api(`/hubs/${hub.id}/members`, { method: 'POST', body: { user_id: u.id } }); close(); toast(t('{name} added to the hub', { name: u.name })); router({ quiet: true, tab: 'members' }); }
+          catch (err) { toast(err.message, 'error'); }
+        });
+      },
+    });
+  });
+}
+
+function hubForm(h) {
+  h = h || {};
+  let coordinator = h.coordinator_id ? { id: h.coordinator_id, name: h.coordinator_name, email: h.coordinator_email } : null;
+  modal(h.id ? t('Edit hub') : t('New hub'), `<form class="form" id="hf">
+    <label>${esc(t('Hub name'))}<input name="name" required value="${esc(h.name)}" placeholder="${esc(t('e.g. Cairo Hub'))}" /></label>
+    <div class="two"><label>${esc(t('Country'))}${countrySelect('country', h.country || '', { required: true })}</label>
+      <label>${esc(t('City'))}<input name="city" value="${esc(h.city)}" /></label></div>
+    <div class="field"><span class="label">${esc(t('Coordinator'))}</span><div id="coordBox"></div><div id="coordPicker"></div>
+      <span class="hint">${esc(t('Must already have an account. They get the coordinator role automatically.'))}</span></div>
+    <label>${esc(t('Instagram'))}<input name="instagram" placeholder="@hubname" value="${esc(h.instagram)}" /></label>
+    <label>${esc(t('Description'))}<textarea name="description" rows="4">${esc(h.description)}</textarea></label>
+    <div class="error" id="hErr"></div>
+    <div class="row end"><button class="btn">${esc(h.id ? t('Save hub') : t('Create hub'))}</button></div></form>`, (box, close) => {
+    const drawCoord = () => {
+      $('#coordBox', box).innerHTML = coordinator ? `<div class="person-row card picked">${avatar(coordinator, 'sm')}<div class="grow"><b>${esc(coordinator.name)}</b>
+        <div class="small muted">${esc(coordinator.email || '')}</div></div><button type="button" class="icon-btn" id="clearCoord" aria-label="${esc(t('Remove'))}">${ic('x')}</button></div>` : '';
+      $('#coordPicker', box).hidden = !!coordinator;
+      $('#clearCoord', box)?.addEventListener('click', () => { coordinator = null; drawCoord(); });
+    };
+    userPicker($('#coordPicker', box), { placeholder: t('Search by name or email…'), onPick: u => { coordinator = u; drawCoord(); } });
+    drawCoord();
+    $('#hf', box).onsubmit = ev => { ev.preventDefault(); withBusy(ev.submitter, async () => {
+      const body = { ...formData(ev.target), coordinator_id: coordinator?.id || null };
+      try {
+        if (h.id) await api('/admin/hubs/' + h.id, { method: 'PUT', body });
+        else { const r = await api('/admin/hubs', { method: 'POST', body }); close(); Sound.play('celebrate'); toast(t('Hub created')); location.hash = '#/hub/' + r.id; return; }
+        close(); toast(t('Hub saved')); router({ quiet: true });
+      } catch (err) { $('#hErr', box).textContent = err.message; Sound.play('error'); }
+    }); };
+  });
+}
+
+const CATEGORIES = ['Workshop', 'Panel', 'Talk', 'Reading Club', 'Debate', 'Simulation', 'Volunteering', 'Networking', 'Social', 'Training', 'Trip', 'Sports'];
+function eventForm(hubId, ev) {
+  ev = ev || {};
+  let poster = ev.poster_url || null, posterChanged = false;
+  modal(ev.id ? t('Edit event') : t('New event'), `<form class="form" id="evf">
+    <div class="poster-drop" id="posterDrop" tabindex="0" role="button" aria-label="${esc(t('Upload poster'))}">
+      <div class="poster-preview" id="posterPreview"></div>
+      <div class="poster-cta">${ic('image')}<b>${esc(t('Upload poster'))}</b><span class="small muted">${esc(t('JPG or PNG. Drag & drop or click.'))}</span></div>
+      <input type="file" accept="image/*" id="posterInput" hidden />
+    </div>
+    <button type="button" class="btn ghost sm" id="rmPoster" hidden>${ic('trash')}${esc(t('Remove poster'))}</button>
+    <label>${esc(t('Title'))}<input name="title" required value="${esc(ev.title)}" /></label>
+    <div class="two">
+      <label>${esc(t('Starts'))}<input name="starts_at" type="datetime-local" required value="${ev.starts_at ? toLocalInput(ev.starts_at) : ''}" /></label>
+      <label>${esc(t('Ends'))} <span class="opt">${esc(t('optional'))}</span><input name="ends_at" type="datetime-local" value="${ev.ends_at ? toLocalInput(ev.ends_at) : ''}" /></label>
+    </div>
+    <div class="two">
+      <label>${esc(t('Category'))}<select name="category"><option value="">—</option>${CATEGORIES.map(c => `<option value="${c}" ${ev.category === c ? 'selected' : ''}>${esc(t(c))}</option>`).join('')}
+        ${ev.category && !CATEGORIES.includes(ev.category) ? `<option selected>${esc(ev.category)}</option>` : ''}</select></label>
+      <label>${esc(t('Capacity'))} <span class="opt">${esc(t('optional'))}</span><input name="capacity" type="number" min="1" value="${ev.capacity ?? ''}" /></label>
+    </div>
+    <label>${esc(t('Location'))}<input name="location" value="${esc(ev.location)}" placeholder="${esc(t('Venue name and address'))}" /></label>
+    <label>${esc(t('Link to attend'))} <span class="opt">${esc(t('optional'))}</span><input name="attend_link" type="url" value="${esc(ev.attend_link)}" placeholder="https://" />
+      <span class="hint">${esc(t('Zoom, Google Meet or a registration form. Shown to people after they register.'))}</span></label>
+    <label>${esc(t('Description'))}<textarea name="description" rows="5">${esc(ev.description)}</textarea></label>
+    <label class="check"><input type="checkbox" name="members_only" ${ev.members_only ? 'checked' : ''} /> ${esc(t('Only hub members can register'))}</label>
+    <div class="error" id="evErr"></div>
+    <div class="row end"><button class="btn">${esc(ev.id ? t('Save changes') : t('Publish event'))}</button></div></form>`, (box, close) => {
+    const drop = $('#posterDrop', box), input = $('#posterInput', box);
+    const draw = () => {
+      $('#posterPreview', box).innerHTML = poster ? `<img src="${esc(poster)}" alt="" />` : '';
+      drop.classList.toggle('has', !!poster); $('#rmPoster', box).hidden = !poster;
+    };
+    const take = async file => {
+      try {
+        poster = await readImage(file, LOCAL_MODE ? { max: 900, quality: 0.72 } : { max: 1400, quality: 0.82 });
+        posterChanged = true; draw();
+      } catch (err) { toast(err.message, 'error'); }
+    };
+    drop.onclick = () => input.click();
+    drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } };
+    input.onchange = () => input.files[0] && take(input.files[0]);
+    drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+    drop.ondragleave = () => drop.classList.remove('over');
+    drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); e.dataTransfer.files[0] && take(e.dataTransfer.files[0]); };
+    $('#rmPoster', box).onclick = () => { poster = null; posterChanged = true; draw(); };
+    draw();
+    $('#evf', box).onsubmit = e => { e.preventDefault(); withBusy(e.submitter, async () => {
       const f = formData(e.target);
+      f.starts_at = f.starts_at ? new Date(f.starts_at).toISOString() : '';
+      f.ends_at = f.ends_at ? new Date(f.ends_at).toISOString() : '';
+      f.members_only = !!f.members_only;
+      if (posterChanged) f.poster = poster || '';
       try {
-        const r = await api(`/hubs/${hub.id}/members`, { method: 'POST', body: f });
-        close(); await router(); toast('Member added');
-        if (r.created) modal('Account created', `<p>An account was created for <b>${esc(f.email)}</b>.</p>
-          <p>Share this temporary password with them so they can sign in:</p>
-          <p class="notice" style="font-size:1.3rem;text-align:center;letter-spacing:.1em"><b>${esc(r.tempPassword)}</b></p>`);
-      } catch (err) { $('#mErr', box).textContent = err.message; }
-    };
-  });
+        if (ev.id) { await api('/events/' + ev.id, { method: 'PUT', body: f }); close(); toast(t('Event updated')); router({ quiet: true }); }
+        else { const r = await api(`/hubs/${hubId}/events`, { method: 'POST', body: f }); close(); Sound.play('celebrate'); toast(t('Event published')); location.hash = '#/event/' + r.id; }
+      } catch (err) { $('#evErr', box).textContent = err.message; Sound.play('error'); }
+    }); };
+  }, { wide: true });
 }
 
-async function hubForm(id, users, hubs) {
-  if (!users) ({ users, hubs } = await api('/admin/overview'));
-  const h = id ? (hubs || (await api('/admin/overview')).hubs).find(x => x.id === id) : {};
-  modal(id ? 'Edit hub' : 'New hub', `<form class="form" id="hf">
-    <label>Hub name<input name="name" required value="${esc(h.name)}" /></label>
-    <div class="two"><label>Country<input name="country" required value="${esc(h.country)}" list="countryList" /></label>
-      <label>City<input name="city" value="${esc(h.city)}" /></label></div>
-    <datalist id="countryList">${COUNTRY_NAMES.map(c => `<option>${esc(c)}</option>`).join('')}</datalist>
-    <label>Coordinator<select name="coordinator_id"><option value="">— Not assigned —</option>
-      ${users.map(u => `<option value="${u.id}" ${u.id === h.coordinator_id ? 'selected' : ''}>${esc(u.name)} (${esc(u.email)})</option>`).join('')}</select>
-      <span class="small muted" style="font-weight:400">The person needs an account first. They’ll be given the coordinator role automatically.</span></label>
-    <label>Instagram handle<input name="instagram" placeholder="@hubname" value="${esc(h.instagram)}" /></label>
-    <label>Description<textarea name="description" rows="4">${esc(h.description)}</textarea></label>
-    <div class="error" id="hErr"></div><button class="btn">${id ? 'Save hub' : 'Create hub'}</button></form>`, (box, close) => {
-    $('#hf', box).onsubmit = async e => {
-      e.preventDefault();
-      try {
-        if (id) await api('/admin/hubs/' + id, { method: 'PUT', body: formData(e.target) });
-        else await api('/admin/hubs', { method: 'POST', body: formData(e.target) });
-        close(); toast(id ? 'Hub saved' : 'Hub created'); router();
-      } catch (err) { $('#hErr', box).textContent = err.message; }
-    };
-  });
-}
-
-// ---------- router ----------
-async function router() {
+// =====================================================================
+// Router
+// =====================================================================
+function currentRoute() {
   const [pathPart, qs] = location.hash.replace(/^#\/?/, '').split('?');
   const [name, param] = pathPart.split('/');
-  const query = new URLSearchParams(qs || '');
-  $('#nav').classList.remove('open');
-  renderNav();
+  return { name: name || '', param, query: new URLSearchParams(qs || ''), key: pathPart + '?' + (qs || '') };
+}
+const PUBLIC_ROUTES = ['login', 'signup', 'settings'];
+async function router(opts = {}) {
+  if (opts instanceof Event) opts = {};
+  const { name, param, query, key } = currentRoute();
+  if (!ME.user && !PUBLIC_ROUTES.includes(name)) {
+    location.replace('#/login' + (name ? '?next=' + encodeURIComponent(location.hash) : '')); return;
+  }
+  if (ME.user && (name === 'login' || name === 'signup')) { location.replace(query.get('next') || '#/'); return; }
+  const isNewPage = key !== router.last;
+  router.last = key;
+  router.tab = opts.tab || null;
+  renderShell();
   const page = routes[name] || routes[''];
-  const routeKey = pathPart + '?' + (qs || '');
-  const isNewPage = routeKey !== router.last;
-  router.last = routeKey;
-  if (isNewPage) app.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
-  try { await page(param, query); } catch (err) { app.innerHTML = empty(esc(err.message)); }
-  // Entrance animations only when arriving on a page, not when it refreshes after an action.
-  app.classList.toggle('animate', isNewPage);
-  if (isNewPage) { animateIn(app); window.scrollTo(0, 0); }
+  if (isNewPage && !opts.quiet) app.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+  try { await page(param, query); }
+  catch (err) { app.innerHTML = empty(esc(err.message), 'alert', `<a class="btn sm" href="#/">${esc(t('Go home'))}</a>`); }
+  app.classList.toggle('animate', isNewPage && !opts.quiet);
+  if (isNewPage && !opts.quiet) { animateIn(app); if (!opts.keepScroll) window.scrollTo(0, 0); $('#app').focus({ preventScroll: true }); }
+  document.title = (name && name !== '' ? t({ hub: 'Hub', event: 'Event', events: 'Events', leaderboard: 'Leaderboard', profile: 'My profile',
+    settings: 'Settings', admin: 'Admin', login: 'Sign in', signup: 'Create account' }[name] || 'Hubs') + ' · ' : '') + 'Al Sharq Hubs';
+}
+window.addEventListener('hashchange', () => { Sound.play('nav'); router(); });
+async function loadMe(applyServerSettings = false) {
+  ME = await api('/me').catch(() => ({ user: null }));
+  if (applyServerSettings && ME.user?.settings) {
+    SETTINGS = { ...SETTINGS, ...ME.user.settings };
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(SETTINGS)); applySettings();
+  }
+  return ME;
 }
 
 // ---------- animations ----------
-const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 function animateIn(root) {
-  if (reduceMotion) return;
-  // Stagger cards and rows within each group
-  root.querySelectorAll('.grid, .list, .kpis, .podium, tbody').forEach(group =>
+  if (!motionOn()) return;
+  root.querySelectorAll('.grid, .list, .kpis, .podium, tbody, .chips, .scroller, .opt-grid, .settings').forEach(group =>
     [...group.children].forEach((el, i) => el.style.setProperty('--i', Math.min(i, 12))));
-  // Count numbers up from zero
-  root.querySelectorAll('.stat b, .kpi b, .score-badge b, .podium .pts').forEach(el => countUp(el));
+  root.querySelectorAll('.stat b, .kpi b, .score-badge b, .pod .pts').forEach(countUp);
 }
 function countUp(el) {
   const target = parseInt(el.textContent, 10);
   if (!target || target < 2) return;
-  const start = performance.now(), dur = 900 + Math.min(target, 100) * 4;
+  const start = performance.now(), dur = 800 + Math.min(target, 100) * 4;
   const tick = now => {
-    const t = Math.min(1, (now - start) / dur), eased = 1 - Math.pow(1 - t, 3);
-    el.textContent = Math.round(target * eased);
-    if (t < 1) requestAnimationFrame(tick);
+    const p = Math.min(1, (now - start) / dur);
+    el.textContent = Math.round(target * (1 - Math.pow(1 - p, 3)));
+    if (p < 1) requestAnimationFrame(tick);
   };
-  el.textContent = '0';
-  requestAnimationFrame(tick);
+  el.textContent = '0'; requestAnimationFrame(tick);
 }
 function confetti(fromEl) {
-  if (reduceMotion) return;
-  const r = fromEl?.getBoundingClientRect() || { left: innerWidth / 2, top: innerHeight / 2, width: 0, height: 0 };
+  if (!motionOn()) return;
+  const r = fromEl?.getBoundingClientRect?.() || { left: innerWidth / 2, top: innerHeight / 2, width: 0, height: 0 };
   const colors = ['#8D1935', '#B7334F', '#C9A227', '#F4DDE2', '#4F0C1C'];
   for (let i = 0; i < 36; i++) {
     const p = document.createElement('i');
     p.className = 'confetti';
     const angle = Math.random() * Math.PI * 2, dist = 80 + Math.random() * 140;
-    p.style.cssText = `left:${r.left + r.width / 2}px;top:${r.top + r.height / 2}px;background:${colors[i % colors.length]};
-      --dx:${Math.cos(angle) * dist}px;--dy:${Math.sin(angle) * dist - 60}px;--rot:${Math.random() * 720 - 360}deg;animation-delay:${Math.random() * 80}ms`;
+    p.style.cssText = `left:${r.left + r.width / 2}px;top:${r.top + r.height / 2}px;background:${colors[i % colors.length]};--dx:${Math.cos(angle) * dist}px;--dy:${Math.sin(angle) * dist - 60}px;--rot:${Math.random() * 720 - 360}deg;animation-delay:${Math.random() * 80}ms`;
     document.body.appendChild(p);
     setTimeout(() => p.remove(), 1300);
   }
 }
-window.addEventListener('hashchange', router);
+// Tap sound on buttons and links
+document.addEventListener('pointerdown', e => { if (e.target.closest('.btn, .chip, .opt-card, .seg > *, .tabs > *')) Sound.play('tap'); });
 
+// =====================================================================
+// Boot
+// =====================================================================
 (async () => {
   const splash = document.createElement('div');
-  splash.className = 'splash'; splash.innerHTML = '<div class="lockup"><img src="img/logo-youth-white.png" alt="Al Sharq Youth" /><span>HUBS</span></div>';
+  splash.className = 'splash';
+  splash.innerHTML = '<div class="lockup"><img src="img/logo-youth-white.png" alt="Al Sharq Youth" /><span>HUBS</span></div>';
   document.body.appendChild(splash);
   await detectMode();
-  if (LOCAL_MODE) {
-    const bar = document.createElement('div');
-    bar.className = 'demo-bar';
-    bar.innerHTML = 'Demo version: your sign-ups and registrations are saved on this device only. <button id="resetDemo">Reset demo</button>';
-    document.body.insertBefore(bar, document.querySelector('main'));
-    bar.querySelector('#resetDemo').onclick = () => { if (confirm('Reset all demo data on this device?')) { LocalAPI.reset(); location.hash = '#/'; location.reload(); } };
-  }
-  try { ME = await api('/me'); } catch { ME = { user: null }; }
+  await loadMe(true);
   await router();
-  setTimeout(() => { splash.style.opacity = 0; setTimeout(() => splash.remove(), 400); }, 500);
+  setTimeout(() => { splash.classList.add('out'); setTimeout(() => splash.remove(), 450); }, motionOn() ? 650 : 0);
 })();

@@ -1,0 +1,10 @@
+{
+  "name": "Al Sharq Hubs",
+  "short_name": "Sharq Hubs",
+  "description": "All Al Sharq Youth hubs and their events, in one place.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#8D1935",
+  "theme_color": "#8D1935",
+  "icons": [{ "src": "img/icon-180.png", "sizes": "180x180", "type": "image/png" }]
+}

@@ -1,4 +1,4 @@
-// Creates the first admin account, and optional demo data so the app isn't empty.
+// Creates the first super admin account, and optional demo data so the app isn't empty.
 // Demo data is SAMPLE content — replace it with your real hubs from the admin panel.
 const { db, hashPassword } = require('./db');
 
@@ -10,9 +10,9 @@ function ensureSeed({ force = false } = {}) {
   if (hasUsers && !force) return;
 
   if (!db.prepare('SELECT id FROM users WHERE email=?').get(ADMIN_EMAIL)) {
-    db.prepare("INSERT INTO users (name,email,password_hash,role) VALUES (?,?,?,'admin')")
-      .run('Al Sharq Admin', ADMIN_EMAIL, hashPassword(ADMIN_PASSWORD));
-    console.log(`Admin account created: ${ADMIN_EMAIL} (change the password env var before going live)`);
+    db.prepare("INSERT INTO users (name,email,password_hash,role) VALUES (?,?,?,'super_admin')")
+      .run(process.env.ADMIN_NAME || 'Super Admin', ADMIN_EMAIL, hashPassword(ADMIN_PASSWORD));
+    console.log(`Super admin account created: ${ADMIN_EMAIL}`);
   }
   if (process.env.SEED_DEMO === 'false') return;
   if (db.prepare('SELECT COUNT(*) c FROM hubs').get().c > 0) return;
@@ -22,6 +22,7 @@ function ensureSeed({ force = false } = {}) {
     Number(db.prepare('INSERT INTO users (name,email,phone,country,password_hash,role) VALUES (?,?,?,?,?,?)')
       .run(name, email, '+000 0000 0000', country, pw, role).lastInsertRowid);
 
+  addUser('Hub Admin', 'admin2@demo.alsharq.org', 'Qatar', 'admin');
   const hubs = [
     ['Doha Hub', 'Qatar', 'Doha', 'The founding hub — leadership circles, policy dialogues and community volunteering across Doha.', '@alsharq.doha', 'Coordinator Doha'],
     ['Istanbul Hub', 'Türkiye', 'Istanbul', 'Students and young professionals in Istanbul running reading clubs, workshops and city meetups.', '@alsharq.istanbul', 'Coordinator Istanbul'],
@@ -36,6 +37,7 @@ function ensureSeed({ force = false } = {}) {
     ['Debate Night', 'Debate'], ['Career Talk with Alumni', 'Talk'],
   ];
   const day = 864e5, now = Date.now();
+  const links = ['https://meet.google.com/', 'https://zoom.us/', null];
   const iso = t => new Date(t).toISOString().slice(0, 19).replace('T', ' ');
 
   hubs.forEach(([name, country, city, desc, ig, coordName], hi) => {
@@ -55,9 +57,10 @@ function ensureSeed({ force = false } = {}) {
       const [title, cat] = kinds[(hi + e) % kinds.length];
       const t = e < nPast ? now - (e + 1) * 9 * day : now + (e - nPast + 1) * 6 * day + hi * day;
       const d = new Date(t); d.setUTCHours(15 + (e % 3), 0, 0, 0);
-      const evId = Number(db.prepare(`INSERT INTO events (hub_id,title,description,category,location,starts_at,capacity,members_only,created_by)
-        VALUES (?,?,?,?,?,?,?,?,?)`).run(hubId, title, `${title} organised by the ${name}. Open to everyone interested — come meet the community!`,
-        cat, `${city} — venue shared after registration`, iso(d), e % 3 === 0 ? 30 : null, 0, coordId).lastInsertRowid);
+      const end = new Date(d.getTime() + 2 * 36e5);
+      const evId = Number(db.prepare(`INSERT INTO events (hub_id,title,description,category,location,attend_link,starts_at,ends_at,capacity,members_only,created_by,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(hubId, title, `${title} organised by the ${name}. Open to everyone interested — come meet the community!`,
+        cat, `${city} — venue shared after registration`, links[e % 3], iso(d), iso(end), e % 3 === 0 ? 30 : null, 0, coordId, iso(now)).lastInsertRowid);
       memberIds.slice(0, (e % memberIds.length) + 1).forEach(uid => {
         if (memberIds.indexOf(uid) > 0) db.prepare('INSERT OR IGNORE INTO registrations (event_id,user_id) VALUES (?,?)').run(evId, uid);
       });

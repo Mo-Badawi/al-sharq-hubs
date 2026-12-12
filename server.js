@@ -4,20 +4,77 @@ const crypto = require('crypto');
 const { db, hashPassword, verifyPassword } = require('./db');
 
 const PORT = process.env.PORT || 3000;
-const SECRET = process.env.SESSION_SECRET || 'change-me-in-production-' + require('os').hostname();
+const SECRET = process.env.SESSION_SECRET || 'dev-secret-' + require('os').hostname();
+const IS_PROD = process.env.NODE_ENV === 'production';
+if (IS_PROD && !process.env.SESSION_SECRET) {
+  console.error('SESSION_SECRET must be set in production.');
+  process.exit(1);
+}
+
+// Leaderboard rules
 const POINTS_PER_EVENT = 10;      // every event a hub has held (future events count once they happen)
 const POINTS_PER_ATTENDEE = 1;    // every registration to a past event
 
+const ROLES = ['super_admin', 'admin', 'coordinator', 'user'];
+const MAX_POSTER_BYTES = 1.5 * 1024 * 1024;
+const MAX_AVATAR_BYTES = 300 * 1024;
+
 const app = express();
-app.use(express.json({ limit: '200kb' }));
-app.use(express.static(path.join(__dirname, 'public')));
+app.disable('x-powered-by');
+if (IS_PROD) app.set('trust proxy', 1);
+app.use(express.json({ limit: '3mb' }));
+
+// Security headers
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Content-Security-Policy', [
+    "default-src 'self'", "img-src 'self' data: blob:", "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' https://fonts.gstatic.com",
+    "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'",
+  ].join('; '));
+  next();
+});
+app.use(express.static(path.join(__dirname, 'public'), { maxAge: IS_PROD ? '1h' : 0 }));
 
 // ---------- helpers ----------
 const one = (sql, ...p) => db.prepare(sql).get(...p);
 const all = (sql, ...p) => db.prepare(sql).all(...p);
 const run = (sql, ...p) => db.prepare(sql).run(...p);
 const str = (v, max = 2000) => (v == null ? null : String(v).trim().slice(0, max) || null);
+const nowSql = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
+const toSql = d => new Date(d).toISOString().slice(0, 19).replace('T', ' ');
 
+class ApiError extends Error { constructor(status, message) { super(message); this.status = status; } }
+const fail = (status, message) => { throw new ApiError(status, message); };
+
+function imageData(v, maxBytes) {
+  if (v == null || v === '') return null;
+  const m = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/.exec(String(v));
+  if (!m) fail(400, 'Unsupported image format.');
+  if (m[2].length * 0.75 > maxBytes) fail(400, 'Image is too large.');
+  return String(v);
+}
+function safeLink(v) {
+  const s = str(v, 500);
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') fail(400, 'Links must start with http:// or https://');
+    return u.toString();
+  } catch (e) { if (e instanceof ApiError) throw e; fail(400, 'Please enter a valid link.'); }
+}
+function sendDataUrl(res, dataUrl) {
+  const m = /^data:(image\/[a-z]+);base64,(.+)$/.exec(dataUrl || '');
+  if (!m) return res.status(404).end();
+  res.setHeader('Content-Type', m[1]);
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+  res.end(Buffer.from(m[2], 'base64'));
+}
+
+// ---------- sessions (signed cookie) ----------
 function sign(payload) {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const mac = crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
@@ -29,89 +86,172 @@ function unsign(token) {
   if (!body || !mac) return null;
   const expect = crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
   if (mac.length !== expect.length || !crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(expect))) return null;
-  const data = JSON.parse(Buffer.from(body, 'base64url').toString());
-  return data.exp > Date.now() ? data : null;
+  try { const data = JSON.parse(Buffer.from(body, 'base64url').toString()); return data.exp > Date.now() ? data : null; } catch { return null; }
 }
 function getCookie(req, name) {
   const m = (req.headers.cookie || '').match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
   return m ? decodeURIComponent(m[1]) : null;
 }
+const COOKIE_FLAGS = `HttpOnly; Path=/; SameSite=Lax${IS_PROD ? '; Secure' : ''}`;
 function setSession(res, userId) {
   const token = sign({ uid: userId, exp: Date.now() + 1000 * 60 * 60 * 24 * 30 });
-  res.setHeader('Set-Cookie', `sid=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}`);
+  res.setHeader('Set-Cookie', `sid=${token}; ${COOKIE_FLAGS}; Max-Age=${60 * 60 * 24 * 30}`);
 }
 
 app.use((req, _res, next) => {
   const s = unsign(getCookie(req, 'sid'));
-  req.user = s ? one('SELECT id,name,email,phone,country,role FROM users WHERE id=?', s.uid) || null : null;
+  req.user = s ? one('SELECT id,name,email,role FROM users WHERE id=?', s.uid) || null : null;
+  next();
+});
+// Basic CSRF defence: state-changing API calls must be JSON (cannot be sent cross-site by a plain form).
+app.use('/api', (req, res, next) => {
+  if (!['GET', 'HEAD'].includes(req.method) && !req.is('application/json')) return res.status(415).json({ error: 'Expected JSON.' });
   next();
 });
 
+const isAdmin = u => !!u && (u.role === 'admin' || u.role === 'super_admin');
+const isSuper = u => !!u && u.role === 'super_admin';
 const requireAuth = (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Please sign in first.' }));
-const requireAdmin = (req, res, next) => (req.user?.role === 'admin' ? next() : res.status(403).json({ error: 'Admins only.' }));
+const requireAdmin = (req, res, next) => (isAdmin(req.user) ? next() : res.status(403).json({ error: 'Admins only.' }));
+const requireSuper = (req, res, next) => (isSuper(req.user) ? next() : res.status(403).json({ error: 'Super admins only.' }));
 const canManageHub = (user, hubId) => {
   if (!user) return false;
-  if (user.role === 'admin') return true;
+  if (isAdmin(user)) return true;
   const h = one('SELECT coordinator_id FROM hubs WHERE id=?', hubId);
   return !!h && h.coordinator_id === user.id;
 };
 
-const SCORE_SQL = `
-  SELECT h.id, h.name, h.country, h.city,
-    (SELECT COUNT(*) FROM events e WHERE e.hub_id=h.id) AS events_count,
-    (SELECT COUNT(*) FROM events e WHERE e.hub_id=h.id AND e.starts_at <= datetime('now')) AS past_events,
-    (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id=r.event_id
-       WHERE e.hub_id=h.id AND e.starts_at <= datetime('now')) AS attendees,
-    (SELECT COUNT(*) FROM memberships m WHERE m.hub_id=h.id AND m.status='approved') AS members_count
-  FROM hubs h`;
-function withScore(r) {
-  return { ...r, score: r.past_events * POINTS_PER_EVENT + r.attendees * POINTS_PER_ATTENDEE };
-}
-function hubScores() {
-  return all(SCORE_SQL).map(withScore).sort((a, b) => b.score - a.score)
-    .map((h, i) => ({ ...h, rank: i + 1 }));
-}
-
+const AVATAR_URL = `CASE WHEN u.avatar IS NOT NULL THEN 'api/users/' || u.id || '/avatar?v=' || strftime('%s', u.updated_at) END`;
+const POSTER_URL = `CASE WHEN e.poster IS NOT NULL THEN 'api/events/' || e.id || '/poster?v=' || strftime('%s', e.updated_at) END`;
 const EVENT_SELECT = `
-  SELECT e.*, h.name AS hub_name, h.country, h.city,
+  SELECT e.id, e.hub_id, e.title, e.description, e.category, e.location, e.attend_link, e.starts_at, e.ends_at,
+    e.capacity, e.members_only, e.created_at, ${POSTER_URL} AS poster_url,
+    h.name AS hub_name, h.country, h.city,
     (SELECT COUNT(*) FROM registrations r WHERE r.event_id=e.id) AS registered_count
   FROM events e JOIN hubs h ON h.id=e.hub_id`;
 
+function hubScores() {
+  return all(`
+    SELECT h.id, h.name, h.country, h.city,
+      (SELECT COUNT(*) FROM events e WHERE e.hub_id=h.id) AS events_count,
+      (SELECT COUNT(*) FROM events e WHERE e.hub_id=h.id AND e.starts_at <= datetime('now')) AS past_events,
+      (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id=r.event_id
+         WHERE e.hub_id=h.id AND e.starts_at <= datetime('now')) AS attendees,
+      (SELECT COUNT(*) FROM memberships m WHERE m.hub_id=h.id AND m.status='approved') AS members_count
+    FROM hubs h`)
+    .map(r => ({ ...r, score: r.past_events * POINTS_PER_EVENT + r.attendees * POINTS_PER_ATTENDEE }))
+    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+    .map((h, i) => ({ ...h, rank: i + 1 }));
+}
+
+const SETTINGS_ALLOWED = { lang: ['en', 'ar', 'tr'], theme: ['light', 'dark', 'system'], cb: ['off', 'rg', 'by'] };
+function cleanSettings(s) {
+  if (!s || typeof s !== 'object') return null;
+  const out = {};
+  for (const [k, vals] of Object.entries(SETTINGS_ALLOWED)) if (vals.includes(s[k])) out[k] = s[k];
+  for (const k of ['sound', 'motion']) if (typeof s[k] === 'boolean') out[k] = s[k];
+  return JSON.stringify(out);
+}
+
+// Simple in-memory rate limit for sign-in / sign-up attempts.
+const attempts = new Map();
+function rateLimit(key, max = 10, windowMs = 15 * 60 * 1000) {
+  const now = Date.now(), list = (attempts.get(key) || []).filter(t => now - t < windowMs);
+  if (list.length >= max) fail(429, 'Too many attempts. Please wait a few minutes and try again.');
+  list.push(now); attempts.set(key, list);
+}
+
 // ---------- auth ----------
 app.post('/api/auth/signup', (req, res) => {
+  rateLimit('signup:' + req.ip, 20);
   const name = str(req.body.name, 100), email = str(req.body.email, 200)?.toLowerCase();
   const password = String(req.body.password || '');
-  if (!name || !email || !/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'Name and a valid email are required.' });
-  if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
-  if (one('SELECT id FROM users WHERE email=?', email)) return res.status(409).json({ error: 'An account with this email already exists.' });
-  const r = run('INSERT INTO users (name,email,phone,country,password_hash) VALUES (?,?,?,?,?)',
-    name, email, str(req.body.phone, 40), str(req.body.country, 80), hashPassword(password));
+  if (!name || !email || !/^\S+@\S+\.\S+$/.test(email)) fail(400, 'Name and a valid email are required.');
+  if (password.length < 8) fail(400, 'Password must be at least 8 characters.');
+  if (one('SELECT id FROM users WHERE email=?', email)) fail(409, 'An account with this email already exists.');
+  const r = run('INSERT INTO users (name,email,phone,country,password_hash,settings) VALUES (?,?,?,?,?,?)',
+    name, email, str(req.body.phone, 40), str(req.body.country, 80), hashPassword(password), cleanSettings(req.body.settings));
   setSession(res, Number(r.lastInsertRowid));
   res.json({ ok: true });
 });
 
 app.post('/api/auth/login', (req, res) => {
-  const u = one('SELECT * FROM users WHERE email=?', String(req.body.email || '').trim().toLowerCase());
-  if (!u || !verifyPassword(String(req.body.password || ''), u.password_hash))
-    return res.status(401).json({ error: 'Wrong email or password.' });
+  const email = String(req.body.email || '').trim().toLowerCase();
+  rateLimit('login:' + req.ip + ':' + email);
+  const u = one('SELECT * FROM users WHERE email=?', email);
+  if (!u || !verifyPassword(String(req.body.password || ''), u.password_hash)) fail(401, 'Wrong email or password.');
+  attempts.delete('login:' + req.ip + ':' + email);
   setSession(res, u.id);
   res.json({ ok: true });
 });
 
 app.post('/api/auth/logout', (_req, res) => {
-  res.setHeader('Set-Cookie', 'sid=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
+  res.setHeader('Set-Cookie', `sid=; ${COOKIE_FLAGS}; Max-Age=0`);
   res.json({ ok: true });
 });
 
+// ---------- my account ----------
 app.get('/api/me', (req, res) => {
   if (!req.user) return res.json({ user: null });
-  const memberships = all(`SELECT m.status, h.id, h.name, h.country FROM memberships m JOIN hubs h ON h.id=m.hub_id WHERE m.user_id=?`, req.user.id);
-  const coordinating = all('SELECT id,name,country FROM hubs WHERE coordinator_id=?', req.user.id);
-  const registrations = all(`${EVENT_SELECT} JOIN registrations r ON r.event_id=e.id WHERE r.user_id=? ORDER BY e.starts_at`, req.user.id);
-  res.json({ user: req.user, memberships, coordinating, registrations });
+  const u = one(`SELECT u.id,u.name,u.email,u.phone,u.country,u.city,u.bio,u.role,u.settings,u.created_at, ${AVATAR_URL} AS avatar_url
+    FROM users u WHERE u.id=?`, req.user.id);
+  u.settings = u.settings ? JSON.parse(u.settings) : null;
+  res.json({
+    user: u,
+    memberships: all(`SELECT m.status, h.id, h.name, h.country, h.city FROM memberships m JOIN hubs h ON h.id=m.hub_id WHERE m.user_id=? ORDER BY h.name`, u.id),
+    coordinating: all('SELECT id,name,country,city FROM hubs WHERE coordinator_id=? ORDER BY name', u.id),
+    registrations: all(`${EVENT_SELECT} JOIN registrations r ON r.event_id=e.id WHERE r.user_id=? ORDER BY e.starts_at`, u.id),
+  });
 });
 
-// ---------- public browsing ----------
+app.put('/api/me', requireAuth, (req, res) => {
+  const b = req.body, cur = one('SELECT * FROM users WHERE id=?', req.user.id);
+  const name = b.name !== undefined ? str(b.name, 100) : cur.name;
+  if (!name) fail(400, 'Name is required.');
+  const avatar = b.avatar === undefined ? cur.avatar : imageData(b.avatar, MAX_AVATAR_BYTES);
+  const settings = b.settings !== undefined ? cleanSettings(b.settings) : cur.settings;
+  const pick = k => (b[k] !== undefined ? str(b[k], k === 'bio' ? 600 : 80) : cur[k]);
+  run(`UPDATE users SET name=?,phone=?,country=?,city=?,bio=?,avatar=?,settings=?,updated_at=? WHERE id=?`,
+    name, pick('phone'), pick('country'), pick('city'), pick('bio'), avatar, settings, nowSql(), req.user.id);
+  res.json({ ok: true });
+});
+
+app.put('/api/me/password', requireAuth, (req, res) => {
+  const u = one('SELECT password_hash FROM users WHERE id=?', req.user.id);
+  if (!verifyPassword(String(req.body.current || ''), u.password_hash)) fail(400, 'Your current password is not correct.');
+  const next = String(req.body.next || '');
+  if (next.length < 8) fail(400, 'Password must be at least 8 characters.');
+  run('UPDATE users SET password_hash=? WHERE id=?', hashPassword(next), req.user.id);
+  res.json({ ok: true });
+});
+
+app.delete('/api/me', requireAuth, (req, res) => {
+  const u = one('SELECT password_hash, role FROM users WHERE id=?', req.user.id);
+  if (!verifyPassword(String(req.body.password || ''), u.password_hash)) fail(400, 'Your current password is not correct.');
+  if (u.role === 'super_admin' && one("SELECT COUNT(*) c FROM users WHERE role='super_admin'").c <= 1)
+    fail(400, 'You are the only super admin. Make someone else a super admin first.');
+  run('DELETE FROM users WHERE id=?', req.user.id);
+  res.setHeader('Set-Cookie', `sid=; ${COOKIE_FLAGS}; Max-Age=0`);
+  res.json({ ok: true });
+});
+
+app.get('/api/users/:id/avatar', requireAuth, (req, res) => {
+  sendDataUrl(res, one('SELECT avatar FROM users WHERE id=?', Number(req.params.id))?.avatar);
+});
+
+// Find registered people to add to a hub (admins and coordinators only).
+app.get('/api/users/search', requireAuth, (req, res) => {
+  if (!isAdmin(req.user) && !one('SELECT id FROM hubs WHERE coordinator_id=?', req.user.id)) fail(403, 'Not allowed.');
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) return res.json([]);
+  const like = '%' + q.replace(/[\\%_]/g, m => '\\' + m) + '%';
+  res.json(all(`SELECT u.id,u.name,u.email,u.country, ${AVATAR_URL} AS avatar_url FROM users u
+    WHERE u.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\' ORDER BY u.name LIMIT 8`, like, like));
+});
+
+// ---------- browsing (signed-in users) ----------
+app.use('/api', (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Please sign in first.' })));
+
 app.get('/api/stats', (_req, res) => {
   res.json({
     hubs: one('SELECT COUNT(*) c FROM hubs').c,
@@ -122,39 +262,37 @@ app.get('/api/stats', (_req, res) => {
 });
 
 app.get('/api/countries', (_req, res) => {
-  res.json(all(`SELECT h.country,
-      COUNT(DISTINCT h.id) AS hubs,
+  res.json(all(`SELECT h.country, COUNT(DISTINCT h.id) AS hubs,
       (SELECT COUNT(*) FROM events e JOIN hubs h2 ON h2.id=e.hub_id WHERE h2.country=h.country AND e.starts_at > datetime('now')) AS upcoming
     FROM hubs h GROUP BY h.country ORDER BY h.country`));
 });
 
 app.get('/api/hubs', (req, res) => {
   const scores = Object.fromEntries(hubScores().map(s => [s.id, s]));
-  let rows = all(`SELECT h.id,h.name,h.country,h.city,h.description,h.instagram,
-      u.name AS coordinator_name FROM hubs h LEFT JOIN users u ON u.id=h.coordinator_id ORDER BY h.country,h.name`);
+  let rows = all(`SELECT h.id,h.name,h.country,h.city,h.description,h.instagram, u.name AS coordinator_name,
+      (SELECT COUNT(*) FROM events e WHERE e.hub_id=h.id AND e.starts_at > datetime('now')) AS upcoming
+    FROM hubs h LEFT JOIN users u ON u.id=h.coordinator_id ORDER BY h.country,h.name`);
   if (req.query.country) rows = rows.filter(r => r.country === req.query.country);
-  res.json(rows.map(r => ({ ...r, ...pick(scores[r.id], ['score', 'rank', 'events_count', 'members_count']),
-    upcoming: one("SELECT COUNT(*) c FROM events WHERE hub_id=? AND starts_at > datetime('now')", r.id).c })));
+  res.json(rows.map(r => ({ ...r, score: scores[r.id].score, rank: scores[r.id].rank,
+    events_count: scores[r.id].events_count, members_count: scores[r.id].members_count })));
 });
-const pick = (o, keys) => Object.fromEntries(keys.map(k => [k, o?.[k]]));
 
 app.get('/api/hubs/:id', (req, res) => {
   const id = Number(req.params.id);
-  const hub = one('SELECT * FROM hubs WHERE id=?', id);
-  if (!hub) return res.status(404).json({ error: 'Hub not found.' });
+  const hub = one('SELECT id,name,country,city,description,instagram,coordinator_id,created_at FROM hubs WHERE id=?', id);
+  if (!hub) fail(404, 'Hub not found.');
   const coordinator = hub.coordinator_id
-    ? one('SELECT id,name,email,phone FROM users WHERE id=?', hub.coordinator_id) : null;
+    ? one(`SELECT u.id,u.name,u.email,u.phone, ${AVATAR_URL} AS avatar_url FROM users u WHERE u.id=?`, hub.coordinator_id) : null;
   const score = hubScores().find(s => s.id === id);
-  const events = all(`${EVENT_SELECT} WHERE e.hub_id=? ORDER BY e.starts_at DESC`, id);
   const canManage = canManageHub(req.user, id);
-  const myMembership = req.user ? one('SELECT status FROM memberships WHERE user_id=? AND hub_id=?', req.user.id, id) : null;
-  // Members list is private: only admins and this hub's coordinator can see it.
+  const myMembership = one('SELECT status FROM memberships WHERE user_id=? AND hub_id=?', req.user.id, id)?.status || null;
+  // Member lists are private: only admins and this hub's coordinator can see them.
   const members = canManage
-    ? all(`SELECT u.id,u.name,u.email,u.phone,u.country,m.status,m.created_at FROM memberships m
+    ? all(`SELECT u.id,u.name,u.email,u.phone,u.country,m.status,m.created_at, ${AVATAR_URL} AS avatar_url FROM memberships m
         JOIN users u ON u.id=m.user_id WHERE m.hub_id=? ORDER BY m.status DESC, u.name`, id)
     : undefined;
-  delete hub.coordinator_id;
-  res.json({ hub, coordinator, score, events, canManage, myMembership: myMembership?.status || null, members, membersCount: score?.members_count || 0 });
+  res.json({ hub, coordinator, score, canManage, myMembership, members, membersCount: score?.members_count || 0,
+    events: all(`${EVENT_SELECT} WHERE e.hub_id=? ORDER BY e.starts_at DESC`, id) });
 });
 
 app.get('/api/events', (req, res) => {
@@ -168,103 +306,102 @@ app.get('/api/events', (req, res) => {
 
 app.get('/api/events/:id', (req, res) => {
   const ev = one(`${EVENT_SELECT} WHERE e.id=?`, Number(req.params.id));
-  if (!ev) return res.status(404).json({ error: 'Event not found.' });
-  const registered = req.user ? !!one('SELECT 1 x FROM registrations WHERE event_id=? AND user_id=?', ev.id, req.user.id) : false;
+  if (!ev) fail(404, 'Event not found.');
+  const registered = !!one('SELECT 1 x FROM registrations WHERE event_id=? AND user_id=?', ev.id, req.user.id);
   const canManage = canManageHub(req.user, ev.hub_id);
-  const attendees = canManage ? all(`SELECT u.id,u.name,u.email,u.phone,r.created_at FROM registrations r
+  // The attend link is shared with people once they register (and with the hub's managers).
+  if (!registered && !canManage) { ev.has_attend_link = !!ev.attend_link; ev.attend_link = null; }
+  const attendees = canManage ? all(`SELECT u.id,u.name,u.email,u.phone,r.created_at, ${AVATAR_URL} AS avatar_url FROM registrations r
      JOIN users u ON u.id=r.user_id WHERE r.event_id=? ORDER BY r.created_at`, ev.id) : undefined;
-  const coordinator = one('SELECT u.name,u.email FROM hubs h JOIN users u ON u.id=h.coordinator_id WHERE h.id=?', ev.hub_id) || null;
+  const coordinator = one(`SELECT u.name,u.email, ${AVATAR_URL} AS avatar_url FROM hubs h JOIN users u ON u.id=h.coordinator_id WHERE h.id=?`, ev.hub_id) || null;
   res.json({ event: ev, registered, canManage, attendees, coordinator });
+});
+
+app.get('/api/events/:id/poster', (req, res) => {
+  sendDataUrl(res, one('SELECT poster FROM events WHERE id=?', Number(req.params.id))?.poster);
 });
 
 app.get('/api/leaderboard', (_req, res) => res.json({
   rules: { perEvent: POINTS_PER_EVENT, perAttendee: POINTS_PER_ATTENDEE }, hubs: hubScores(),
 }));
 
-// ---------- user actions ----------
-app.post('/api/events/:id/register', requireAuth, (req, res) => {
+// ---------- member actions ----------
+app.post('/api/events/:id/register', (req, res) => {
   const ev = one(`${EVENT_SELECT} WHERE e.id=?`, Number(req.params.id));
-  if (!ev) return res.status(404).json({ error: 'Event not found.' });
-  if (new Date(ev.starts_at + 'Z') < new Date()) return res.status(400).json({ error: 'This event has already happened.' });
+  if (!ev) fail(404, 'Event not found.');
+  if (new Date(ev.starts_at.replace(' ', 'T') + 'Z') < new Date()) fail(400, 'This event has already happened.');
   if (ev.members_only && !canManageHub(req.user, ev.hub_id) &&
       !one("SELECT 1 x FROM memberships WHERE user_id=? AND hub_id=? AND status='approved'", req.user.id, ev.hub_id))
-    return res.status(403).json({ error: 'This event is for hub members only. Request to join the hub first.' });
-  if (ev.capacity && ev.registered_count >= ev.capacity) return res.status(400).json({ error: 'Sorry, this event is full.' });
+    fail(403, 'This event is for hub members only. Request to join the hub first.');
+  if (ev.capacity && ev.registered_count >= ev.capacity) fail(400, 'Sorry, this event is full.');
   run('INSERT OR IGNORE INTO registrations (event_id,user_id) VALUES (?,?)', ev.id, req.user.id);
   res.json({ ok: true });
 });
-app.delete('/api/events/:id/register', requireAuth, (req, res) => {
+app.delete('/api/events/:id/register', (req, res) => {
   run('DELETE FROM registrations WHERE event_id=? AND user_id=?', Number(req.params.id), req.user.id);
   res.json({ ok: true });
 });
-
-app.post('/api/hubs/:id/join', requireAuth, (req, res) => {
+app.post('/api/hubs/:id/join', (req, res) => {
   const id = Number(req.params.id);
-  if (!one('SELECT id FROM hubs WHERE id=?', id)) return res.status(404).json({ error: 'Hub not found.' });
+  if (!one('SELECT id FROM hubs WHERE id=?', id)) fail(404, 'Hub not found.');
   run('INSERT OR IGNORE INTO memberships (user_id,hub_id) VALUES (?,?)', req.user.id, id);
   res.json({ ok: true });
 });
-app.delete('/api/hubs/:id/join', requireAuth, (req, res) => {
+app.delete('/api/hubs/:id/join', (req, res) => {
   run('DELETE FROM memberships WHERE user_id=? AND hub_id=?', req.user.id, Number(req.params.id));
   res.json({ ok: true });
 });
 
-// ---------- coordinator / admin: hub management ----------
-function eventFields(b) {
-  const title = str(b.title, 150), starts_at = str(b.starts_at, 30);
-  if (!title || !starts_at || isNaN(new Date(starts_at))) return null;
-  return [title, str(b.description, 4000), str(b.category, 50), str(b.location, 200),
-    new Date(starts_at).toISOString().slice(0, 19).replace('T', ' '),
+// ---------- hub management (admins + that hub's coordinator) ----------
+function eventFields(b, existingPoster) {
+  const title = str(b.title, 150), starts = str(b.starts_at, 40), ends = str(b.ends_at, 40);
+  if (!title || !starts || isNaN(new Date(starts))) fail(400, 'Title and a valid start date/time are required.');
+  if (ends && (isNaN(new Date(ends)) || new Date(ends) < new Date(starts))) fail(400, 'The end time must be after the start time.');
+  const poster = b.poster === undefined ? existingPoster ?? null : imageData(b.poster, MAX_POSTER_BYTES);
+  return [title, str(b.description, 5000), str(b.category, 50), str(b.location, 200), safeLink(b.attend_link), poster,
+    toSql(starts), ends ? toSql(ends) : null,
     b.capacity ? Math.max(1, parseInt(b.capacity, 10) || 0) || null : null, b.members_only ? 1 : 0];
 }
-app.post('/api/hubs/:id/events', requireAuth, (req, res) => {
+const EVENT_COLS = 'title,description,category,location,attend_link,poster,starts_at,ends_at,capacity,members_only';
+
+app.post('/api/hubs/:id/events', (req, res) => {
   const hubId = Number(req.params.id);
-  if (!canManageHub(req.user, hubId)) return res.status(403).json({ error: 'Only this hub’s coordinator or an admin can add events.' });
+  if (!one('SELECT id FROM hubs WHERE id=?', hubId)) fail(404, 'Hub not found.');
+  if (!canManageHub(req.user, hubId)) fail(403, 'Only this hub’s coordinator or an admin can add events.');
   const f = eventFields(req.body);
-  if (!f) return res.status(400).json({ error: 'Title and a valid date/time are required.' });
-  const r = run(`INSERT INTO events (title,description,category,location,starts_at,capacity,members_only,hub_id,created_by)
-    VALUES (?,?,?,?,?,?,?,?,?)`, ...f, hubId, req.user.id);
+  const r = run(`INSERT INTO events (${EVENT_COLS},hub_id,created_by,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...f, hubId, req.user.id, nowSql());
   res.json({ id: Number(r.lastInsertRowid) });
 });
-app.put('/api/events/:id', requireAuth, (req, res) => {
-  const ev = one('SELECT * FROM events WHERE id=?', Number(req.params.id));
-  if (!ev) return res.status(404).json({ error: 'Event not found.' });
-  if (!canManageHub(req.user, ev.hub_id)) return res.status(403).json({ error: 'Not allowed.' });
-  const f = eventFields(req.body);
-  if (!f) return res.status(400).json({ error: 'Title and a valid date/time are required.' });
-  run(`UPDATE events SET title=?,description=?,category=?,location=?,starts_at=?,capacity=?,members_only=? WHERE id=?`, ...f, ev.id);
+app.put('/api/events/:id', (req, res) => {
+  const ev = one('SELECT id,hub_id,poster FROM events WHERE id=?', Number(req.params.id));
+  if (!ev) fail(404, 'Event not found.');
+  if (!canManageHub(req.user, ev.hub_id)) fail(403, 'Not allowed.');
+  const f = eventFields(req.body, ev.poster);
+  run(`UPDATE events SET ${EVENT_COLS.split(',').map(c => c + '=?').join(',')}, updated_at=? WHERE id=?`, ...f, nowSql(), ev.id);
   res.json({ ok: true });
 });
-app.delete('/api/events/:id', requireAuth, (req, res) => {
-  const ev = one('SELECT * FROM events WHERE id=?', Number(req.params.id));
-  if (!ev) return res.status(404).json({ error: 'Event not found.' });
-  if (!canManageHub(req.user, ev.hub_id)) return res.status(403).json({ error: 'Not allowed.' });
+app.delete('/api/events/:id', (req, res) => {
+  const ev = one('SELECT id,hub_id FROM events WHERE id=?', Number(req.params.id));
+  if (!ev) fail(404, 'Event not found.');
+  if (!canManageHub(req.user, ev.hub_id)) fail(403, 'Not allowed.');
   run('DELETE FROM events WHERE id=?', ev.id);
   res.json({ ok: true });
 });
-// Coordinators/admins can add someone straight to their hub. If the email has no account yet,
-// one is created with a temporary password that the admin passes on.
-app.post('/api/hubs/:id/members', requireAuth, (req, res) => {
+
+// Add an existing registered user to a hub.
+app.post('/api/hubs/:id/members', (req, res) => {
   const hubId = Number(req.params.id);
-  if (!one('SELECT id FROM hubs WHERE id=?', hubId)) return res.status(404).json({ error: 'Hub not found.' });
-  if (!canManageHub(req.user, hubId)) return res.status(403).json({ error: 'Not allowed.' });
-  const email = str(req.body.email, 200)?.toLowerCase(), name = str(req.body.name, 100);
-  if (!email || !/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'A valid email is required.' });
-  let u = one('SELECT id FROM users WHERE email=?', email), tempPassword = null;
-  if (!u) {
-    if (!name) return res.status(400).json({ error: 'This email has no account yet: enter their name to create one.' });
-    tempPassword = crypto.randomBytes(5).toString('hex');
-    const r = run('INSERT INTO users (name,email,phone,country,password_hash) VALUES (?,?,?,?,?)',
-      name, email, str(req.body.phone, 40), str(req.body.country, 80), hashPassword(tempPassword));
-    u = { id: Number(r.lastInsertRowid) };
-  }
+  if (!one('SELECT id FROM hubs WHERE id=?', hubId)) fail(404, 'Hub not found.');
+  if (!canManageHub(req.user, hubId)) fail(403, 'Not allowed.');
+  const u = one('SELECT id FROM users WHERE id=?', Number(req.body.user_id));
+  if (!u) fail(404, 'This person needs to create an account first.');
   run(`INSERT INTO memberships (user_id,hub_id,status) VALUES (?,?,'approved')
        ON CONFLICT(user_id,hub_id) DO UPDATE SET status='approved'`, u.id, hubId);
-  res.json({ ok: true, created: !!tempPassword, tempPassword });
+  res.json({ ok: true });
 });
-app.put('/api/hubs/:id/members/:uid', requireAuth, (req, res) => {
+app.put('/api/hubs/:id/members/:uid', (req, res) => {
   const hubId = Number(req.params.id);
-  if (!canManageHub(req.user, hubId)) return res.status(403).json({ error: 'Not allowed.' });
+  if (!canManageHub(req.user, hubId)) fail(403, 'Not allowed.');
   if (req.body.status === 'approved')
     run("UPDATE memberships SET status='approved' WHERE hub_id=? AND user_id=?", hubId, Number(req.params.uid));
   else run('DELETE FROM memberships WHERE hub_id=? AND user_id=?', hubId, Number(req.params.uid));
@@ -275,29 +412,35 @@ app.put('/api/hubs/:id/members/:uid', requireAuth, (req, res) => {
 app.get('/api/admin/overview', requireAdmin, (_req, res) => {
   const scores = Object.fromEntries(hubScores().map(s => [s.id, s]));
   res.json({
-    users: all(`SELECT u.id,u.name,u.email,u.phone,u.country,u.role,u.created_at,
-        (SELECT GROUP_CONCAT(h.name || CASE m.status WHEN 'pending' THEN ' (pending)' ELSE '' END, ', ')
-           FROM memberships m JOIN hubs h ON h.id=m.hub_id WHERE m.user_id=u.id) AS hubs,
-        (SELECT COUNT(*) FROM registrations r WHERE r.user_id=u.id) AS registrations
-      FROM users u ORDER BY u.created_at DESC`),
     hubs: all(`SELECT h.*, u.name AS coordinator_name, u.email AS coordinator_email FROM hubs h
-      LEFT JOIN users u ON u.id=h.coordinator_id ORDER BY h.country,h.name`)
-      .map(h => ({ ...h, ...scores[h.id] })),
+      LEFT JOIN users u ON u.id=h.coordinator_id ORDER BY h.country,h.name`).map(h => ({ ...h, ...scores[h.id] })),
     pending: all(`SELECT u.id AS user_id,u.name,u.email,h.id AS hub_id,h.name AS hub_name,m.created_at FROM memberships m
       JOIN users u ON u.id=m.user_id JOIN hubs h ON h.id=m.hub_id WHERE m.status='pending' ORDER BY m.created_at`),
     totals: {
       users: one('SELECT COUNT(*) c FROM users').c,
+      admins: one("SELECT COUNT(*) c FROM users WHERE role IN ('admin','super_admin')").c,
       members: one("SELECT COUNT(*) c FROM memberships WHERE status='approved'").c,
       registrations: one('SELECT COUNT(*) c FROM registrations').c,
       events: one('SELECT COUNT(*) c FROM events').c,
+      upcoming: one("SELECT COUNT(*) c FROM events WHERE starts_at > datetime('now')").c,
     },
   });
 });
 
+// Full account list: super admins only.
+app.get('/api/admin/users', requireSuper, (_req, res) => {
+  res.json(all(`SELECT u.id,u.name,u.email,u.phone,u.country,u.role,u.created_at, ${AVATAR_URL} AS avatar_url,
+      (SELECT GROUP_CONCAT(h.name || CASE m.status WHEN 'pending' THEN ' (pending)' ELSE '' END, ', ')
+         FROM memberships m JOIN hubs h ON h.id=m.hub_id WHERE m.user_id=u.id) AS hubs,
+      (SELECT COUNT(*) FROM registrations r WHERE r.user_id=u.id) AS registrations
+    FROM users u ORDER BY u.created_at DESC, u.id DESC`));
+});
+
 function hubFields(b) {
   const name = str(b.name, 120), country = str(b.country, 80);
-  if (!name || !country) return null;
+  if (!name || !country) fail(400, 'Hub name and country are required.');
   const coord = b.coordinator_id ? Number(b.coordinator_id) : null;
+  if (coord && !one('SELECT id FROM users WHERE id=?', coord)) fail(400, 'The selected coordinator does not exist.');
   return [name, country, str(b.city, 80), str(b.description, 4000), str(b.instagram, 100), coord];
 }
 function promoteCoordinator(uid) {
@@ -305,14 +448,12 @@ function promoteCoordinator(uid) {
 }
 app.post('/api/admin/hubs', requireAdmin, (req, res) => {
   const f = hubFields(req.body);
-  if (!f) return res.status(400).json({ error: 'Hub name and country are required.' });
-  const r = run('INSERT INTO hubs (name,country,city,description,instagram,coordinator_id) VALUES (?,?,?,?,?,?)', ...f);
+  const r = run('INSERT INTO hubs (name,country,city,description,instagram,coordinator_id,created_by) VALUES (?,?,?,?,?,?,?)', ...f, req.user.id);
   promoteCoordinator(f[5]);
   res.json({ id: Number(r.lastInsertRowid) });
 });
 app.put('/api/admin/hubs/:id', requireAdmin, (req, res) => {
   const f = hubFields(req.body);
-  if (!f) return res.status(400).json({ error: 'Hub name and country are required.' });
   run('UPDATE hubs SET name=?,country=?,city=?,description=?,instagram=?,coordinator_id=? WHERE id=?', ...f, Number(req.params.id));
   promoteCoordinator(f[5]);
   res.json({ ok: true });
@@ -321,23 +462,36 @@ app.delete('/api/admin/hubs/:id', requireAdmin, (req, res) => {
   run('DELETE FROM hubs WHERE id=?', Number(req.params.id));
   res.json({ ok: true });
 });
-app.put('/api/admin/users/:id', requireAdmin, (req, res) => {
-  const role = req.body.role;
-  if (!['admin', 'coordinator', 'user'].includes(role)) return res.status(400).json({ error: 'Invalid role.' });
-  if (Number(req.params.id) === req.user.id && role !== 'admin') return res.status(400).json({ error: 'You cannot remove your own admin role.' });
-  run('UPDATE users SET role=? WHERE id=?', role, Number(req.params.id));
+
+// Roles: only super admins can grant or remove admin rights.
+app.put('/api/admin/users/:id', requireSuper, (req, res) => {
+  const id = Number(req.params.id), role = req.body.role;
+  if (!ROLES.includes(role)) fail(400, 'Invalid role.');
+  if (id === req.user.id) fail(400, 'You cannot change your own role.');
+  if (!one('SELECT id FROM users WHERE id=?', id)) fail(404, 'Account not found.');
+  run('UPDATE users SET role=? WHERE id=?', role, id);
   res.json({ ok: true });
 });
-app.delete('/api/admin/users/:id', requireAdmin, (req, res) => {
-  if (Number(req.params.id) === req.user.id) return res.status(400).json({ error: 'You cannot delete yourself.' });
-  run('DELETE FROM users WHERE id=?', Number(req.params.id));
+app.delete('/api/admin/users/:id', requireSuper, (req, res) => {
+  const id = Number(req.params.id);
+  if (id === req.user.id) fail(400, 'You cannot delete yourself.');
+  if (one('SELECT role FROM users WHERE id=?', id)?.role === 'super_admin') fail(400, 'Remove super admin rights before deleting this account.');
+  run('DELETE FROM users WHERE id=?', id);
   res.json({ ok: true });
 });
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 app.get('*', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
-// First run: create the admin account (and demo data unless SEED_DEMO=false).
+// Errors: ApiError → its status; anything else → 500 without leaking details.
+app.use((err, _req, res, _next) => {
+  if (err instanceof ApiError) return res.status(err.status).json({ error: err.message });
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Image is too large.' });
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong.' });
+});
+
+// First run: create the super admin account (and demo data unless SEED_DEMO=false).
 require('./seed').ensureSeed();
 
 app.listen(PORT, () => console.log(`Al Sharq Hubs running on http://localhost:${PORT}`));
