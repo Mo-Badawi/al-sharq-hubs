@@ -168,7 +168,7 @@ const routes = {
     const { hub, coordinator, score, events, canManage, myMembership, members } = d;
     const upcoming = events.filter(e => !isPast(e.starts_at)).reverse(), past = events.filter(e => isPast(e.starts_at));
     const pending = (members || []).filter(m => m.status === 'pending');
-    const joinBtn = !ME?.user ? `<a class="btn white" href="#/login?next=${encodeURIComponent(location.hash)}">Sign in to join</a>`
+    const joinBtn = canManage ? `<span class="pill gold" style="background:#fff">${isAdmin() ? '🛡️ Admin' : '⭐ You coordinate this hub'}</span>` : !ME?.user ? `<a class="btn white" href="#/login?next=${encodeURIComponent(location.hash)}">Sign in to join</a>`
       : myMembership === 'approved' ? `<button class="btn white" id="leave">✓ Member</button>`
       : myMembership === 'pending' ? `<button class="btn white" id="leave">Request pending · cancel</button>`
       : `<button class="btn white" id="join">Request to join</button>`;
@@ -186,7 +186,7 @@ const routes = {
         ${canManage ? `<button data-t="members">Members (${(members || []).length - pending.length})</button>
           <button data-t="requests">Join requests (${pending.length})</button>` : ''}
       </div>
-      ${canManage ? `<div class="row" style="margin-bottom:14px"><button class="btn" id="addEvent">＋ Add event</button>
+      ${canManage ? `<div class="row" style="margin-bottom:14px"><button class="btn" id="addEvent">＋ Add event</button><button class="btn outline" id="addMember">＋ Add member</button>
         ${isAdmin() ? `<button class="btn outline" id="editHub">Edit hub</button>` : ''}</div>` : ''}
       <div id="tabBody"></div>
     </div>
@@ -209,6 +209,7 @@ const routes = {
       <button class="btn sm danger" data-remove="${m.id}">${m.status === 'pending' ? 'Decline' : 'Remove'}</button></td></tr>`).join('')}</tbody></table></div>` : empty('Nobody here yet.');
     const show = t => {
       $('#tabs').querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.t === t));
+      body.classList.remove('fade-in'); void body.offsetWidth; body.classList.add('fade-in');
       body.innerHTML = t === 'upcoming' ? `<div class="list">${upcoming.map(e => eventCard(e, { showHub: false })).join('') || empty('No upcoming events — check back soon.')}</div>`
         : t === 'past' ? `<div class="list">${past.map(e => eventCard(e, { showHub: false })).join('') || empty('No past events yet.')}</div>`
         : t === 'members' ? `<p class="notice">🔒 Private — only this hub’s coordinator and admins can see the member list.</p><br/>${memberTable(members.filter(m => m.status === 'approved'))}`
@@ -223,12 +224,13 @@ const routes = {
     $('#tabs').onclick = e => e.target.dataset.t && show(e.target.dataset.t);
     show('upcoming');
 
-    $('#join')?.addEventListener('click', async () => { await api(`/hubs/${hub.id}/join`, { method: 'POST' }); toast('Request sent to the coordinator'); refreshMe(); router(); });
+    $('#join')?.addEventListener('click', async ev => { await api(`/hubs/${hub.id}/join`, { method: 'POST' }); confetti(ev.currentTarget); toast('Request sent to the coordinator'); refreshMe(); router(); });
     $('#leave')?.addEventListener('click', async () => {
       if (!confirm(myMembership === 'approved' ? 'Leave this hub?' : 'Cancel your join request?')) return;
       await api(`/hubs/${hub.id}/join`, { method: 'DELETE' }); refreshMe(); router();
     });
     $('#addEvent')?.addEventListener('click', () => eventForm(hub.id));
+    $('#addMember')?.addEventListener('click', () => memberForm(hub));
     $('#editHub')?.addEventListener('click', () => hubForm(hub.id));
   },
 
@@ -275,7 +277,7 @@ const routes = {
       <thead><tr><th>Name</th><th>Email</th><th>Phone</th><th>Registered</th></tr></thead><tbody>
       ${attendees.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.email)}</td><td>${esc(a.phone || '')}</td><td>${esc(a.created_at.slice(0, 16))}</td></tr>`).join('')}
       </tbody></table></div>` : empty('No registrations yet.')}</section>` : ''}`;
-    $('#reg')?.addEventListener('click', async () => { try { await api(`/events/${id}/register`, { method: 'POST' }); toast('You’re registered 🎉'); router(); } catch (err) { toast(err.message); } });
+    $('#reg')?.addEventListener('click', async ev => { try { await api(`/events/${id}/register`, { method: 'POST' }); confetti(ev.currentTarget); toast('You’re registered 🎉'); router(); } catch (err) { toast(err.message); } });
     $('#unreg')?.addEventListener('click', async () => { await api(`/events/${id}/register`, { method: 'DELETE' }); toast('Registration cancelled'); router(); });
     $('#edit')?.addEventListener('click', () => eventForm(e.hub_id, e));
     $('#del')?.addEventListener('click', async () => {
@@ -403,11 +405,23 @@ function authPage(mode, query) {
       <label>Password<input name="password" type="password" required minlength="6" autocomplete="${signup ? 'new-password' : 'current-password'}" /></label>
       <div class="error" id="authErr"></div>
       <button class="btn">${signup ? 'Create account' : 'Sign in'}</button>
-      ${LOCAL_MODE && !signup ? `<p class="notice small" style="margin:0">Demo admin: <b>${LocalAPI.DEMO_ADMIN.email}</b> / <b>${LocalAPI.DEMO_ADMIN.password}</b><br/>
+      ${LOCAL_MODE && !signup ? `<div class="row" style="justify-content:center"><button type="button" class="btn outline sm" data-demo="admin">🛡️ Try as admin</button>
+        <button type="button" class="btn outline sm" data-demo="coord">Try as coordinator</button><button type="button" class="btn outline sm" data-demo="member">Try as member</button></div>
+      <p class="notice small" style="margin:0">Demo admin: <b>${LocalAPI.DEMO_ADMIN.email}</b> / <b>${LocalAPI.DEMO_ADMIN.password}</b><br/>
         Demo coordinator: <b>coordinator1@demo.alsharq.org</b> / <b>demo1234</b></p>` : ''}
       <p class="small muted" style="margin:0;text-align:center">${signup ? 'Already have an account?' : 'New here?'}
         <a href="#/${signup ? 'login' : 'signup'}?next=${encodeURIComponent(next)}">${signup ? 'Sign in' : 'Create an account'}</a></p>
     </form></div></div>`;
+  const DEMO = { admin: [LocalAPI.DEMO_ADMIN.email, LocalAPI.DEMO_ADMIN.password],
+    coord: ['coordinator1@demo.alsharq.org', 'demo1234'], member: ['member1_2@demo.alsharq.org', 'demo1234'] };
+  app.querySelectorAll('[data-demo]').forEach(b => b.onclick = () => {
+    const [em, pw] = DEMO[b.dataset.demo];
+    $('[name=email]').value = em; $('[name=password]').value = pw;
+    api('/auth/login', { method: 'POST', body: { email: em, password: pw } }).then(async () => {
+      await refreshMe(); toast('Signed in as demo ' + ({ admin: 'admin', coord: 'coordinator', member: 'member' })[b.dataset.demo]);
+      location.hash = next !== '#/' ? next : b.dataset.demo === 'admin' ? '#/admin' : b.dataset.demo === 'coord' ? '#/me' : '#/';
+    }).catch(err => ($('#authErr').textContent = err.message));
+  });
   $('#authForm').onsubmit = async e => {
     e.preventDefault();
     try { await api('/auth/' + mode, { method: 'POST', body: formData(e.target) }); await refreshMe(); toast(signup ? 'Welcome to Al Sharq Hubs!' : 'Signed in'); location.hash = next; }
@@ -435,6 +449,27 @@ function eventForm(hubId, ev) {
         if (ev) await api('/events/' + ev.id, { method: 'PUT', body: f }); else await api(`/hubs/${hubId}/events`, { method: 'POST', body: f });
         close(); toast(ev ? 'Event updated' : 'Event published'); router();
       } catch (err) { $('#evErr', box).textContent = err.message; }
+    };
+  });
+}
+
+function memberForm(hub) {
+  modal(`Add member to ${hub.name}`, `<form class="form" id="mf">
+    <p class="muted small" style="margin:0">If they already have an account, their email is enough. Otherwise an account is created for them with a temporary password.</p>
+    <label>Email<input name="email" type="email" required /></label>
+    <label>Full name<input name="name" placeholder="Needed for new accounts" /></label>
+    <div class="two"><label>Phone<input name="phone" /></label><label>Country<input name="country" value="${esc(hub.country)}" /></label></div>
+    <div class="error" id="mErr"></div><button class="btn">Add to hub</button></form>`, (box, close) => {
+    $('#mf', box).onsubmit = async e => {
+      e.preventDefault();
+      const f = formData(e.target);
+      try {
+        const r = await api(`/hubs/${hub.id}/members`, { method: 'POST', body: f });
+        close(); await router(); toast('Member added');
+        if (r.created) modal('Account created', `<p>An account was created for <b>${esc(f.email)}</b>.</p>
+          <p>Share this temporary password with them so they can sign in:</p>
+          <p class="notice" style="font-size:1.3rem;text-align:center;letter-spacing:.1em"><b>${esc(r.tempPassword)}</b></p>`);
+      } catch (err) { $('#mErr', box).textContent = err.message; }
     };
   });
 }
@@ -472,9 +507,51 @@ async function router() {
   $('#nav').classList.remove('open');
   renderNav();
   const page = routes[name] || routes[''];
-  app.innerHTML = '<div class="loading">Loading…</div>';
+  const routeKey = pathPart + '?' + (qs || '');
+  const isNewPage = routeKey !== router.last;
+  router.last = routeKey;
+  if (isNewPage) app.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
   try { await page(param, query); } catch (err) { app.innerHTML = empty(esc(err.message)); }
-  window.scrollTo(0, 0);
+  // Entrance animations only when arriving on a page, not when it refreshes after an action.
+  app.classList.toggle('animate', isNewPage);
+  if (isNewPage) { animateIn(app); window.scrollTo(0, 0); }
+}
+
+// ---------- animations ----------
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function animateIn(root) {
+  if (reduceMotion) return;
+  // Stagger cards and rows within each group
+  root.querySelectorAll('.grid, .list, .kpis, .podium, tbody').forEach(group =>
+    [...group.children].forEach((el, i) => el.style.setProperty('--i', Math.min(i, 12))));
+  // Count numbers up from zero
+  root.querySelectorAll('.stat b, .kpi b, .score-badge b, .podium .pts').forEach(el => countUp(el));
+}
+function countUp(el) {
+  const target = parseInt(el.textContent, 10);
+  if (!target || target < 2) return;
+  const start = performance.now(), dur = 900 + Math.min(target, 100) * 4;
+  const tick = now => {
+    const t = Math.min(1, (now - start) / dur), eased = 1 - Math.pow(1 - t, 3);
+    el.textContent = Math.round(target * eased);
+    if (t < 1) requestAnimationFrame(tick);
+  };
+  el.textContent = '0';
+  requestAnimationFrame(tick);
+}
+function confetti(fromEl) {
+  if (reduceMotion) return;
+  const r = fromEl?.getBoundingClientRect() || { left: innerWidth / 2, top: innerHeight / 2, width: 0, height: 0 };
+  const colors = ['#8D1935', '#B7334F', '#C9A227', '#F4DDE2', '#4F0C1C'];
+  for (let i = 0; i < 36; i++) {
+    const p = document.createElement('i');
+    p.className = 'confetti';
+    const angle = Math.random() * Math.PI * 2, dist = 80 + Math.random() * 140;
+    p.style.cssText = `left:${r.left + r.width / 2}px;top:${r.top + r.height / 2}px;background:${colors[i % colors.length]};
+      --dx:${Math.cos(angle) * dist}px;--dy:${Math.sin(angle) * dist - 60}px;--rot:${Math.random() * 720 - 360}deg;animation-delay:${Math.random() * 80}ms`;
+    document.body.appendChild(p);
+    setTimeout(() => p.remove(), 1300);
+  }
 }
 window.addEventListener('hashchange', router);
 

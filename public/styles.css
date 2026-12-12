@@ -209,3 +209,69 @@ h1.with-flag .flag-img.lg { width: 52px; height: 39px; box-shadow: 0 0 0 2px rgb
 .hub-flag .flag-img { width: 100%; height: 100%; border-radius: 0; margin: 0; box-shadow: none; vertical-align: top; }
 .hub-flag .flag-img.none { font-size: 1.6rem; height: auto; width: auto; }
 .hub-flag.lg { width: 96px; height: 72px; border-radius: 14px; box-shadow: 0 0 0 3px rgba(255,255,255,.85); }
+
+/* ---------- animations ---------- */
+@keyframes fadeUp { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes slideInRight { from { opacity: 0; transform: translateX(40px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes growX { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes rise { from { opacity: 0; transform: translateY(40px); } to { opacity: 1; transform: none; } }
+@keyframes pop { 0% { opacity: 0; transform: scale(.92) translateY(10px); } 100% { opacity: 1; transform: none; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes breathe { 0%, 100% { transform: scale(1); opacity: .9; } 50% { transform: scale(1.06); opacity: 1; } }
+@keyframes wave { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-6deg); } 75% { transform: rotate(6deg); } }
+@keyframes shine { from { transform: translateX(-120%) skewX(-20deg); } to { transform: translateX(220%) skewX(-20deg); } }
+@keyframes burst { to { transform: translate(var(--dx), calc(var(--dy) + 160px)) rotate(var(--rot)); opacity: 0; } }
+@keyframes letters { from { letter-spacing: 0; opacity: 0; } to { opacity: 1; } }
+
+.animate .hero-inner > div > *, .animate .page-head .inner > * { animation: fadeUp .6s cubic-bezier(.2,.7,.2,1) both; }
+.animate .hero-inner > div > :nth-child(2), .animate .page-head .inner > :nth-child(2) { animation-delay: .08s; }
+.animate .hero-inner > div > :nth-child(3), .animate .page-head .inner > :nth-child(3) { animation-delay: .16s; }
+.animate .hero-inner > div > :nth-child(4) { animation-delay: .24s; }
+.animate .hero-logo { animation: slideInRight .8s .15s cubic-bezier(.2,.7,.2,1) both; }
+.animate .hero-logo span { animation: letters 1.2s .5s ease both; }
+.hero::after { animation: breathe 7s ease-in-out infinite; }
+
+.animate .card, .animate tbody tr, .animate .tabs, .animate .toolbar, .animate .section-head, .animate .notice {
+  animation: fadeUp .55s cubic-bezier(.2,.7,.2,1) backwards; animation-delay: calc(var(--i, 0) * 55ms + .1s);
+}
+.animate .section:nth-of-type(2) .card { animation-delay: calc(var(--i, 0) * 55ms + .25s); }
+.animate .section:nth-of-type(3) .card { animation-delay: calc(var(--i, 0) * 55ms + .4s); }
+.animate .podium > * { animation: rise .7s cubic-bezier(.2,.8,.2,1.15) backwards; }
+.animate .podium > :nth-child(1) { animation-delay: .25s; }
+.animate .podium > :nth-child(2) { animation-delay: .05s; }
+.animate .podium > :nth-child(3) { animation-delay: .4s; }
+.animate .bar > i { transform-origin: left; animation: growX 1.1s cubic-bezier(.2,.7,.2,1) both; animation-delay: calc(var(--i, 0) * 70ms + .3s); }
+.animate tbody tr .bar > i { animation-delay: .4s; }
+.podium .p1 { position: relative; overflow: hidden; }
+.podium .p1::after { content: ''; position: absolute; top: 0; bottom: 0; width: 40%; background: linear-gradient(90deg, transparent, rgba(201,162,39,.18), transparent); animation: shine 3.2s 1.2s ease-in-out infinite; }
+.podium .p1 .medal { display: inline-block; animation: wave 2.4s 1s ease-in-out infinite; }
+
+.fade-in { animation: fadeIn .35s ease both; }
+.fade-in > .list > *, .fade-in .table-wrap { animation: fadeUp .4s cubic-bezier(.2,.7,.2,1) both; }
+
+/* hover & press */
+.btn { transition: background .15s, transform .12s ease, box-shadow .15s; }
+.btn:active { transform: scale(.96); }
+.btn:not(.outline):not(.ghost):not(.danger):hover { box-shadow: 0 6px 16px rgba(141,25,53,.28); }
+a.card:hover .hub-flag, a.card:hover .country-card .flag img, .country-card:hover .flag img { animation: wave .6s ease; }
+a.card:hover .datebox { transform: scale(1.05); }
+.datebox { transition: transform .2s ease; }
+.nav a, .tabbar a { transition: background .15s, color .15s; }
+.tabs button { transition: color .15s, border-color .2s; }
+.searchbar { transition: box-shadow .2s; }
+.searchbar:focus-within { box-shadow: 0 0 0 4px rgba(255,255,255,.25); }
+
+/* modal, toast, loading, splash */
+.modal:not([hidden]) { animation: fadeIn .2s ease both; }
+.modal:not([hidden]) .modal-box { animation: pop .28s cubic-bezier(.2,.8,.2,1.1) both; }
+.toast:not([hidden]) { animation: fadeUp .3s ease both; }
+.spinner { display: inline-block; width: 30px; height: 30px; border-radius: 50%; border: 3px solid var(--maroon-100); border-top-color: var(--maroon); animation: spin .8s linear infinite; }
+.splash .lockup { animation: pop .7s cubic-bezier(.2,.8,.2,1.1) both; }
+.splash .lockup span { animation: letters 1s .3s ease both; }
+
+.confetti { position: fixed; width: 8px; height: 12px; border-radius: 2px; z-index: 70; pointer-events: none; animation: burst 1.1s cubic-bezier(.2,.6,.4,1) forwards; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

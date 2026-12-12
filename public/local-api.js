@@ -215,6 +215,22 @@
       if (!canManage(u, e.hub_id)) fail(403, 'Not allowed.');
       db.events = db.events.filter(x => x.id !== id); db.registrations = db.registrations.filter(r => r.event_id !== id); return { ok: true };
     }],
+    ['POST', /^\/hubs\/(\d+)\/members$/, async (q, b, [hubId]) => {
+      const u = needAuth(me()); hubById(hubId) || fail(404, 'Hub not found.');
+      if (!canManage(u, hubId)) fail(403, 'Not allowed.');
+      const email = str(b.email, 200)?.toLowerCase(), name = str(b.name, 100);
+      if (!email || !/^\S+@\S+\.\S+$/.test(email)) fail(400, 'A valid email is required.');
+      let t = db.users.find(x => x.email === email), tempPassword = null;
+      if (!t) {
+        if (!name) fail(400, 'This email has no account yet: enter their name to create one.');
+        tempPassword = Array.from(crypto.getRandomValues(new Uint8Array(5)), x => x.toString(16).padStart(2, '0')).join('');
+        t = { id: nextId('users'), name, email, phone: str(b.phone, 40), country: str(b.country, 80), password_hash: await hash(tempPassword), role: 'user', created_at: sqlNow() };
+        db.users.push(t);
+      }
+      const m = db.memberships.find(x => x.user_id === t.id && x.hub_id === hubId);
+      if (m) m.status = 'approved'; else db.memberships.push({ user_id: t.id, hub_id: hubId, status: 'approved', created_at: sqlNow() });
+      return { ok: true, created: !!tempPassword, tempPassword };
+    }],
     ['PUT', /^\/hubs\/(\d+)\/members\/(\d+)$/, (q, b, [hubId, uid]) => {
       const u = needAuth(me()); if (!canManage(u, hubId)) fail(403, 'Not allowed.');
       if (b.status === 'approved') { const m = db.memberships.find(x => x.hub_id === hubId && x.user_id === uid); if (m) m.status = 'approved'; }

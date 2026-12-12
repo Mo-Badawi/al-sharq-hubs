@@ -242,6 +242,26 @@ app.delete('/api/events/:id', requireAuth, (req, res) => {
   run('DELETE FROM events WHERE id=?', ev.id);
   res.json({ ok: true });
 });
+// Coordinators/admins can add someone straight to their hub. If the email has no account yet,
+// one is created with a temporary password that the admin passes on.
+app.post('/api/hubs/:id/members', requireAuth, (req, res) => {
+  const hubId = Number(req.params.id);
+  if (!one('SELECT id FROM hubs WHERE id=?', hubId)) return res.status(404).json({ error: 'Hub not found.' });
+  if (!canManageHub(req.user, hubId)) return res.status(403).json({ error: 'Not allowed.' });
+  const email = str(req.body.email, 200)?.toLowerCase(), name = str(req.body.name, 100);
+  if (!email || !/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'A valid email is required.' });
+  let u = one('SELECT id FROM users WHERE email=?', email), tempPassword = null;
+  if (!u) {
+    if (!name) return res.status(400).json({ error: 'This email has no account yet: enter their name to create one.' });
+    tempPassword = crypto.randomBytes(5).toString('hex');
+    const r = run('INSERT INTO users (name,email,phone,country,password_hash) VALUES (?,?,?,?,?)',
+      name, email, str(req.body.phone, 40), str(req.body.country, 80), hashPassword(tempPassword));
+    u = { id: Number(r.lastInsertRowid) };
+  }
+  run(`INSERT INTO memberships (user_id,hub_id,status) VALUES (?,?,'approved')
+       ON CONFLICT(user_id,hub_id) DO UPDATE SET status='approved'`, u.id, hubId);
+  res.json({ ok: true, created: !!tempPassword, tempPassword });
+});
 app.put('/api/hubs/:id/members/:uid', requireAuth, (req, res) => {
   const hubId = Number(req.params.id);
   if (!canManageHub(req.user, hubId)) return res.status(403).json({ error: 'Not allowed.' });

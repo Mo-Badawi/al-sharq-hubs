@@ -8,7 +8,7 @@ One place to explore every Al Sharq Youth hub, see all their activities, and reg
 |---|---|
 | **Guest** (not signed in) | Browse hubs by country, see every hub's events, the leaderboard and the **hub coordinator** |
 | **User** (signed up) | All of the above, plus register for events and request to join a hub |
-| **Coordinator** | Manage their own hub: add, edit or delete events, approve join requests, see their hub's members and event registrations |
+| **Coordinator** | Manage their own hub: add, edit or delete events, add members directly or approve join requests, see their hub's members and event registrations |
 | **Admin** | Everything: all hubs, members, accounts, countries and registrations; create hubs; assign coordinators; change roles; delete accounts |
 
 Member lists are private. Only admins and that hub's coordinator can see them. Everyone else sees only the coordinator.
@@ -19,7 +19,7 @@ Member lists are private. Only admins and that hub's coordinator can see them. E
 
 **https://mo-badawi.github.io/al-sharq-hubs/**
 
-GitHub Pages can only host static files, so this version runs its backend in the browser (`public/local-api.js`) with sample data. Everything works, but each visitor's sign-ups, registrations and edits are saved **on their own device only**, so people don't see each other's data. Demo logins are shown on the sign-in page. For the real, shared app, run the Node server below on a host such as Render or Railway. The same frontend switches to it automatically.
+GitHub Pages can only host static files, so this version runs its backend in the browser (`public/local-api.js`) with sample data. Everything works, but each visitor's sign-ups, registrations and edits are saved **on their own device only**, so people don't see each other's data. The sign-in page has one-click **Try as admin / coordinator / member** buttons. For the real, shared app, run the Node server below on a host such as Render or Railway. The same frontend switches to it automatically.
 
 ## Run it
 
