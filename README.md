@@ -62,5 +62,6 @@ db.js         SQLite schema and password hashing
 seed.js       First admin and sample data
 public/       Frontend (plain HTML, CSS and JS; no build step)
   local-api.js  In-browser backend used on GitHub Pages
-  img/        Al Sharq logo mark and app icons
+  img/        Al Sharq Youth logo and app icons
+  flags/      Country flag SVGs from flag-icons (MIT, see flags/LICENSE)
 ```

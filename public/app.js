@@ -9,11 +9,28 @@ const toDate = s => new Date(String(s).replace(' ', 'T') + 'Z');
 const isPast = s => toDate(s) < new Date();
 const fmtDate = s => toDate(s).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const initials = n => String(n || '?').split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
-const FLAGS = { Qatar: '🇶🇦', 'Türkiye': '🇹🇷', Turkey: '🇹🇷', Jordan: '🇯🇴', Malaysia: '🇲🇾', 'United Kingdom': '🇬🇧', Egypt: '🇪🇬', Lebanon: '🇱🇧',
-  Palestine: '🇵🇸', Syria: '🇸🇾', Iraq: '🇮🇶', Kuwait: '🇰🇼', Oman: '🇴🇲', 'Saudi Arabia': '🇸🇦', 'United Arab Emirates': '🇦🇪', Bahrain: '🇧🇭',
-  Yemen: '🇾🇪', Sudan: '🇸🇩', Libya: '🇱🇾', Tunisia: '🇹🇳', Algeria: '🇩🇿', Morocco: '🇲🇦', Mauritania: '🇲🇷', Somalia: '🇸🇴', Pakistan: '🇵🇰',
-  Indonesia: '🇮🇩', Germany: '🇩🇪', France: '🇫🇷', 'United States': '🇺🇸', Canada: '🇨🇦', Netherlands: '🇳🇱', Sweden: '🇸🇪', Belgium: '🇧🇪', Bosnia: '🇧🇦' };
-const flag = c => FLAGS[c] || '🌍';
+// Country flags: SVG files in /flags (from the flag-icons project, MIT), named by ISO 3166 code.
+const FLAG_CODES = 'ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl bm bn bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck cl cm cn co cp cr cu cv cw cx cy cz de dg dj dk dm do dz ec ee eg eh er es et eu fi fj fk fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu ic id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pc pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug um un us uy uz va vc ve vg vi vn vu wf ws xk xx ye yt za zm zw'.split(' ');
+const COUNTRY_CODE = (() => {
+  const map = {};
+  const names = new Intl.DisplayNames(['en'], { type: 'region' });
+  for (const code of FLAG_CODES) {
+    try { const n = names.of(code.toUpperCase()); if (n && n.toUpperCase() !== code.toUpperCase()) map[n.toLowerCase()] = code; } catch {}
+  }
+  // Common alternative spellings
+  Object.assign(map, { 'turkey': 'tr', 'türkiye': 'tr', 'turkiye': 'tr', 'uk': 'gb', 'england': 'gb', 'great britain': 'gb', 'britain': 'gb',
+    'usa': 'us', 'united states of america': 'us', 'america': 'us', 'uae': 'ae', 'emirates': 'ae', 'ksa': 'sa', 'palestine': 'ps',
+    'palestinian territories': 'ps', 'bosnia': 'ba', 'bosnia and herzegovina': 'ba', 'syria': 'sy', 'russia': 'ru', 'south korea': 'kr',
+    'czech republic': 'cz', 'holland': 'nl', 'ivory coast': 'ci', 'côte d’ivoire': 'ci', 'congo': 'cg', 'macedonia': 'mk' });
+  return map;
+})();
+const COUNTRY_NAMES = [...new Set(FLAG_CODES.map(c => { try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(c.toUpperCase()); } catch { return null; } })
+  .filter(n => n && n.length > 2))].sort();
+const flagCode = c => COUNTRY_CODE[String(c || '').trim().toLowerCase()];
+const flag = (c, cls = '') => {
+  const code = flagCode(c);
+  return code ? `<img class="flag-img ${cls}" src="flags/${code}.svg" alt="" loading="lazy" />` : '<span class="flag-img none">🌍</span>';
+};
 
 // Server mode (npm start) talks to the Node API. On static hosting such as GitHub Pages
 // there is no server, so the in-browser backend in local-api.js is used instead.
@@ -70,8 +87,8 @@ $('#menuBtn').onclick = () => $('#nav').classList.toggle('open');
 // ---------- shared components ----------
 function hubCard(h) {
   return `<a class="card hub-card" href="#/hub/${h.id}">
-    <div class="top"><div class="avatar">${esc(initials(h.name))}</div>
-      <div><h3 style="margin:0">${esc(h.name)}</h3><div class="muted small">${flag(h.country)} ${esc(h.city || '')}${h.city ? ', ' : ''}${esc(h.country)}</div></div></div>
+    <div class="top"><div class="hub-flag">${flag(h.country)}</div>
+      <div><h3 style="margin:0">${esc(h.name)}</h3><div class="muted small">${esc(h.city || '')}${h.city ? ', ' : ''}${esc(h.country)}</div></div></div>
     <p>${esc(h.description || '')}</p>
     <div class="meta"><span class="pill gold">🏆 #${h.rank ?? '–'} · ${h.score ?? 0} pts</span>
       <span class="pill">${h.upcoming || 0} upcoming</span><span class="pill grey">${h.events_count || 0} events</span></div>
@@ -109,12 +126,12 @@ const routes = {
           <div class="stat"><b>${stats.upcoming}</b><span>Upcoming events</span></div>
         </div>
       </div>
-      <div class="lockup hero-logo"><img src="img/logo-ar-white.png" alt="Al Sharq" /><span>AL SHARQ HUBS</span></div>
+      <div class="lockup hero-logo"><img src="img/logo-youth-white.png" alt="Al Sharq Youth" /><span>HUBS</span></div>
     </div></section>
 
     <section class="section"><div class="section-head"><h2>Explore by country</h2></div>
       <div class="grid">${countries.map(c => `<a class="card country-card" href="#/country/${encodeURIComponent(c.country)}">
-        <div class="flag">${flag(c.country)}</div><div><h3>${esc(c.country)}</h3>
+        <div class="flag">${flag(c.country, "lg")}</div><div><h3>${esc(c.country)}</h3>
         <div class="muted small">${c.hubs} hub${c.hubs === 1 ? '' : 's'} · ${c.upcoming} upcoming</div></div></a>`).join('') || empty('No hubs yet.')}</div>
     </section>
 
@@ -141,7 +158,7 @@ const routes = {
     const country = decodeURIComponent(name);
     const [hubs, events] = await Promise.all([api('/hubs?country=' + encodeURIComponent(country)), api('/events?country=' + encodeURIComponent(country))]);
     app.innerHTML = `<div class="page-head"><div class="inner"><div class="crumbs"><a href="#/">Explore</a> /</div>
-      <h1>${flag(country)} ${esc(country)}</h1><p>${hubs.length} hub${hubs.length === 1 ? '' : 's'} · ${events.length} upcoming event${events.length === 1 ? '' : 's'}</p></div></div>
+      <h1 class="with-flag">${flag(country, "lg")} ${esc(country)}</h1><p>${hubs.length} hub${hubs.length === 1 ? '' : 's'} · ${events.length} upcoming event${events.length === 1 ? '' : 's'}</p></div></div>
       <section class="section"><h2>Hubs</h2><div class="grid">${hubs.map(hubCard).join('') || empty('No hubs in this country yet.')}</div></section>
       <section class="section"><h2>Upcoming in ${esc(country)}</h2><div class="grid wide">${events.map(e => eventCard(e)).join('') || empty('Nothing scheduled yet.')}</div></section>`;
   },
@@ -157,8 +174,8 @@ const routes = {
       : `<button class="btn white" id="join">Request to join</button>`;
     app.innerHTML = `<div class="page-head"><div class="inner">
       <div class="crumbs"><a href="#/">Explore</a> / <a href="#/country/${encodeURIComponent(hub.country)}">${esc(hub.country)}</a> /</div>
-      <div class="hub-head"><div class="avatar lg">${esc(initials(hub.name))}</div>
-        <div class="grow"><h1 style="margin:0">${esc(hub.name)}</h1><p>${flag(hub.country)} ${esc(hub.city || '')}${hub.city ? ', ' : ''}${esc(hub.country)}</p></div>
+      <div class="hub-head"><div class="hub-flag lg">${flag(hub.country)}</div>
+        <div class="grow"><h1 style="margin:0">${esc(hub.name)}</h1><p>${esc(hub.city || '')}${hub.city ? ', ' : ''}${esc(hub.country)}</p></div>
         <div class="score-badge"><b>${score?.score ?? 0}</b><span>Points · Rank #${score?.rank ?? '–'}</span></div>
         <div>${joinBtn}</div></div></div></div>
 
@@ -376,7 +393,7 @@ const routes = {
 function authPage(mode, query) {
   const next = query.get('next') || '#/';
   const signup = mode === 'signup';
-  app.innerHTML = `<div class="auth-wrap"><div class="logo-box"><div class="lockup"><img src="img/logo-ar-white.png" alt="Al Sharq" /><span>AL SHARQ HUBS</span></div></div>
+  app.innerHTML = `<div class="auth-wrap"><div class="logo-box"><div class="lockup"><img src="img/logo-youth-white.png" alt="Al Sharq Youth" /><span>HUBS</span></div></div>
     <div class="card"><h2>${signup ? 'Create your account' : 'Welcome back'}</h2>
     <p class="muted small">${signup ? 'Join as a guest to register for events and request to join a hub.' : 'Sign in to register for events and follow your hubs.'}</p>
     <form class="form" id="authForm">
@@ -429,7 +446,7 @@ async function hubForm(id, users, hubs) {
     <label>Hub name<input name="name" required value="${esc(h.name)}" /></label>
     <div class="two"><label>Country<input name="country" required value="${esc(h.country)}" list="countryList" /></label>
       <label>City<input name="city" value="${esc(h.city)}" /></label></div>
-    <datalist id="countryList">${Object.keys(FLAGS).map(c => `<option>${c}</option>`).join('')}</datalist>
+    <datalist id="countryList">${COUNTRY_NAMES.map(c => `<option>${esc(c)}</option>`).join('')}</datalist>
     <label>Coordinator<select name="coordinator_id"><option value="">— Not assigned —</option>
       ${users.map(u => `<option value="${u.id}" ${u.id === h.coordinator_id ? 'selected' : ''}>${esc(u.name)} (${esc(u.email)})</option>`).join('')}</select>
       <span class="small muted" style="font-weight:400">The person needs an account first. They’ll be given the coordinator role automatically.</span></label>
@@ -463,7 +480,7 @@ window.addEventListener('hashchange', router);
 
 (async () => {
   const splash = document.createElement('div');
-  splash.className = 'splash'; splash.innerHTML = '<div class="lockup"><img src="img/logo-ar-white.png" alt="Al Sharq" /><span>AL SHARQ HUBS</span></div>';
+  splash.className = 'splash'; splash.innerHTML = '<div class="lockup"><img src="img/logo-youth-white.png" alt="Al Sharq Youth" /><span>HUBS</span></div>';
   document.body.appendChild(splash);
   await detectMode();
   if (LOCAL_MODE) {
