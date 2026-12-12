@@ -25,5 +25,8 @@ for (const o of fieldOverrides) {
   if (res.ok) console.log(`Index settings for ${o.collectionGroup}.${o.fieldPath}: submitted`);
   else { failed++; console.error(`Index settings for ${o.collectionGroup}.${o.fieldPath} failed (${res.status}): ${text.slice(0, 300)}`); }
 }
-if (failed) { console.error(`${failed} index update(s) failed.`); process.exit(1); }
+if (failed) {
+  // The app still works without these indexes (it falls back to slower lookups), so this is a warning.
+  console.log(`::warning::${failed} index setting(s) could not be applied. Give the service account the "Cloud Datastore Index Admin" role, then re-run this workflow.`);
+}
 console.log('Done.');

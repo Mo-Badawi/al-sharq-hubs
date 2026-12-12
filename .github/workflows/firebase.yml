@@ -31,6 +31,6 @@ jobs:
           fi
           printf '%s' "$SERVICE_ACCOUNT" > "$RUNNER_TEMP/sa.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
-          npm install --no-save --no-package-lock firebase-admin@13
+          npm install --no-save --no-package-lock firebase-admin@14
           node scripts/deploy-firebase.mjs
           rm -f "$RUNNER_TEMP/sa.json"

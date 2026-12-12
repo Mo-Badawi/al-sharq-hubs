@@ -217,6 +217,32 @@
     return { f: { name, country, city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100), coordinator_id, coordinator }, coordUser };
   }
 
+  // Cross-hub lookups use collection-group indexes (firestore.indexes.json). If those indexes are not
+  // deployed yet, fall back to reading hub by hub / event by event so the app keeps working.
+  const needsIndex = e => e && (e.code === 'failed-precondition' || /index/i.test(e.message || ''));
+  const testNoIndex = () => { if (window.FIREBASE_EMULATOR?.noIndex) { const e = new Error('needs index'); e.code = 'failed-precondition'; throw e; } };
+  async function docsOfUser(group, uid) {
+    try {
+      testNoIndex();
+      return (await F.getDocs(F.query(F.collectionGroup(db, group), F.where('user_id', '==', uid)))).docs;
+    } catch (e) {
+      if (!needsIndex(e)) throw e;
+      const refs = group === 'members' ? [...hubs.keys()].map(h => d(`hubs/${h}/members/${uid}`))
+        : [...events.keys()].map(ev => d(`events/${ev}/registrations/${uid}`));
+      return (await Promise.all(refs.map(r => F.getDoc(r).catch(() => null)))).filter(x => x && x.exists());
+    }
+  }
+  async function pendingRequests() {
+    try {
+      testNoIndex();
+      return (await F.getDocs(F.query(F.collectionGroup(db, 'members'), F.where('status', '==', 'pending')))).docs.map(x => x.data());
+    } catch (e) {
+      if (!needsIndex(e)) throw e;
+      const lists = await Promise.all([...hubs.keys()].map(h => F.getDocs(F.query(col(`hubs/${h}/members`), F.where('status', '==', 'pending')))));
+      return lists.flatMap(l => l.docs.map(x => x.data()));
+    }
+  }
+
   // Remove everything that belongs to an event.
   async function queueEventDelete(B, id) {
     const e = events.get(id) || {};
@@ -230,15 +256,12 @@
   }
   // Remove a person's memberships and registrations, keeping the counters right.
   async function queueUserCleanup(B, uid) {
-    const [mem, regs] = await Promise.all([
-      F.getDocs(F.query(F.collectionGroup(db, 'members'), F.where('user_id', '==', uid))),
-      F.getDocs(F.query(F.collectionGroup(db, 'registrations'), F.where('user_id', '==', uid))),
-    ]);
-    for (const m of mem.docs) {
+    const [mem, regs] = await Promise.all([docsOfUser('members', uid), docsOfUser('registrations', uid)]);
+    for (const m of mem) {
       B.group(2); B.delete(m.ref);
       if (m.data().status === 'approved' && hubs.has(m.data().hub_id)) B.update(d('hubs/' + m.data().hub_id), { members_count: F.increment(-1) });
     }
-    for (const r of regs.docs) {
+    for (const r of regs) {
       if (!events.has(r.data().event_id)) continue;
       B.group(2); B.delete(r.ref);
       B.update(d('events/' + r.data().event_id), { registered_count: F.increment(-1) });
@@ -317,16 +340,16 @@
       await live();
       const [prof, mem, regs] = await Promise.all([
         profile(u.id),
-        F.getDocs(F.query(F.collectionGroup(db, 'members'), F.where('user_id', '==', u.id))),
-        F.getDocs(F.query(F.collectionGroup(db, 'registrations'), F.where('user_id', '==', u.id))),
+        docsOfUser('members', u.id),
+        docsOfUser('registrations', u.id),
       ]);
-      const myEvents = regs.docs.map(r => events.get(r.data().event_id)).filter(Boolean).map(eventRow)
+      const myEvents = regs.map(r => events.get(r.data().event_id)).filter(Boolean).map(eventRow)
         .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
       return {
         user: { id: u.id, name: u.name, email: u.email, phone: u.phone || null, country: u.country || null, city: u.city || null, bio: u.bio || null,
           role: u.role, settings: u.settings || null, created_at: u.created_at, avatar_url: prof?.avatar || null,
           email_verified: !!currentUser.emailVerified, verify_for_admin: owner && !currentUser.emailVerified },
-        memberships: mem.docs.map(m => ({ m: m.data(), h: hubs.get(m.data().hub_id) })).filter(x => x.h)
+        memberships: mem.map(m => ({ m: m.data(), h: hubs.get(m.data().hub_id) })).filter(x => x.h)
           .map(({ m, h }) => ({ status: m.status, id: h.id, name: h.name, country: h.country, city: h.city })),
         coordinating: [...hubs.values()].filter(h => h.coordinator_id === u.id).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city })),
         registrations: await withThumbs(myEvents),
@@ -560,27 +583,33 @@
     ['GET', R('/admin/overview'), async (q, b, p, u) => {
       needAdmin(u); await live();
       const scores = Object.fromEntries(hubScores().map(s => [s.id, s])), evs = [...events.values()];
-      const [pending, users, approved, regs] = await Promise.all([
-        F.getDocs(F.query(F.collectionGroup(db, 'members'), F.where('status', '==', 'pending'))),
+      const [pending, users, regs] = await Promise.all([
+        pendingRequests(),
         allUsers(true),
-        F.getCountFromServer(F.query(F.collectionGroup(db, 'members'), F.where('status', '==', 'approved'))),
-        F.getCountFromServer(F.collectionGroup(db, 'registrations')),
+        F.getCountFromServer(F.collectionGroup(db, 'registrations')).then(r => r.data().count)
+          .catch(() => [...events.values()].reduce((n, e) => n + (e.registered_count || 0), 0)),
       ]);
       return {
         hubs: [...hubs.values()].sort((a, b) => a.country.localeCompare(b.country) || a.name.localeCompare(b.name))
           .map(h => ({ ...h, coordinator_name: h.coordinator?.name || null, coordinator_email: h.coordinator?.email || null, ...scores[h.id] })),
-        pending: pending.docs.map(m => m.data()).filter(m => hubs.has(m.hub_id))
+        pending: pending.filter(m => hubs.has(m.hub_id))
           .map(m => ({ user_id: m.user_id, name: m.name, email: m.email, hub_id: m.hub_id, hub_name: hubs.get(m.hub_id).name, created_at: m.created_at })),
-        totals: { users: users.length, admins: users.filter(isAdmin).length, members: approved.data().count, registrations: regs.data().count,
+        totals: { users: users.length, admins: users.filter(isAdmin).length, members: [...hubs.values()].reduce((n, h) => n + (h.members_count || 0), 0), registrations: regs,
           events: evs.length, upcoming: evs.filter(e => !isPast(e)).length },
       };
     }],
     ['GET', R('/admin/users'), async (q, b, p, u) => {
       needSuper(u); await live();
-      const [users, mem, regs] = await Promise.all([allUsers(true), F.getDocs(F.collectionGroup(db, 'members')), F.getDocs(F.collectionGroup(db, 'registrations'))]);
+      const all = (group, parents) => F.getDocs(F.collectionGroup(db, group)).then(s => s.docs).catch(async e => {
+        if (!needsIndex(e)) throw e;
+        return (await Promise.all(parents.map(p => F.getDocs(col(p))))).flatMap(s => s.docs);
+      });
+      const [users, mem, regs] = await Promise.all([allUsers(true),
+        all('members', [...hubs.keys()].map(h => `hubs/${h}/members`)),
+        all('registrations', [...events.keys()].map(e => `events/${e}/registrations`))]);
       const hubsOf = {}, regCount = {};
-      mem.docs.forEach(m => { const x = m.data(), h = hubs.get(x.hub_id); if (h) (hubsOf[x.user_id] ||= []).push(h.name + (x.status === 'pending' ? ' (pending)' : '')); });
-      regs.docs.forEach(r => { regCount[r.data().user_id] = (regCount[r.data().user_id] || 0) + 1; });
+      mem.forEach(m => { const x = m.data(), h = hubs.get(x.hub_id); if (h) (hubsOf[x.user_id] ||= []).push(h.name + (x.status === 'pending' ? ' (pending)' : '')); });
+      regs.forEach(r => { regCount[r.data().user_id] = (regCount[r.data().user_id] || 0) + 1; });
       return users.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
         .map(x => ({ ...card(x), role: x.role, created_at: x.created_at, hubs: (hubsOf[x.id] || []).join(', ') || null, registrations: regCount[x.id] || 0 }));
     }],
