@@ -7,7 +7,7 @@ name: Deploy Firebase rules
 on:
   push:
     branches: [main]
-    paths: [firestore.rules, firestore.indexes.json, firebase.json, .firebaserc, .github/workflows/firebase.yml]
+    paths: [firestore.rules, firestore.indexes.json, scripts/deploy-firebase.mjs, .github/workflows/firebase.yml]
   workflow_dispatch:
 
 permissions:
@@ -31,5 +31,6 @@ jobs:
           fi
           printf '%s' "$SERVICE_ACCOUNT" > "$RUNNER_TEMP/sa.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
-          npx --yes firebase-tools@15 deploy --only firestore --project al-sharq-youth --non-interactive
+          npm install --no-save --no-package-lock firebase-admin@13
+          node scripts/deploy-firebase.mjs
           rm -f "$RUNNER_TEMP/sa.json"
