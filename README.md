@@ -7,8 +7,9 @@ One place to explore every Al Sharq Youth hub, see all their activities, and reg
 | Who | Can do |
 |---|---|
 | **Member** | Signs in, browses hubs by country, sees each hub's upcoming events and its **coordinator**, registers for events, requests to join hubs, and edits their profile and settings |
-| **Coordinator** | Manages their own hub: create, edit or delete events (with poster, description, start and end time, location, capacity and link to attend), add registered users as members, approve join requests, and export registrations as CSV |
-| **Admin** | Creates hubs, assigns coordinators, adds members (people who already have an account) and creates events in any hub |
+| **Coordinator** | Manages their own hub: create, edit or delete events (with poster, description, start and end time, location, capacity and link to attend), add registered users as members, approve join requests, edit the hub's city, Instagram and description, and export registrations as CSV |
+| **Co-coordinator** | Same powers as the coordinator over that hub. Admins add up to 10 per hub |
+| **Admin** | Creates hubs, assigns coordinators and co-coordinators, adds members (people who already have an account) and creates events in any hub |
 | **Super admin** | Everything an admin can do, plus sees **every account** and makes people admins (or removes admin rights) |
 
 The app requires an account: opening the link takes people to the sign-in page first.

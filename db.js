@@ -67,6 +67,13 @@ CREATE TABLE IF NOT EXISTS events (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- co-coordinators: people who manage a hub alongside its coordinator
+CREATE TABLE IF NOT EXISTS hub_co (
+  hub_id INTEGER NOT NULL REFERENCES hubs(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (hub_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS registrations (
   event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -142,7 +142,8 @@
   const isAdmin = u => !!u && (u.role === 'admin' || u.role === 'super_admin');
   const isSuper = u => !!u && u.role === 'super_admin';
   const isStaff = u => isAdmin(u) || u?.role === 'coordinator';
-  const canManage = (u, hubId) => !!u && (isAdmin(u) || hubs.get(hubId)?.coordinator_id === u.id);
+  const leads = (u, h) => !!u && !!h && (h.coordinator_id === u.id || (h.co_ids || []).includes(u.id));
+  const canManage = (u, hubId) => !!u && (isAdmin(u) || leads(u, hubs.get(hubId)));
   const needAdmin = u => (isAdmin(u) ? u : fail(403, 'Admins only.'));
   const needSuper = u => (isSuper(u) ? u : fail(403, 'Super admins only.'));
 
@@ -207,15 +208,24 @@
     const name = str(b.name, 120), country = str(b.country, 80);
     if (!name || !country) fail(400, 'Hub name and country are required.');
     const coordinator_id = b.coordinator_id ? String(b.coordinator_id) : null;
-    let coordinator = null, coordUser = null;
-    if (coordinator_id) {
-      const s = await F.getDoc(d('users/' + coordinator_id));
+    const coIds = [...new Set((Array.isArray(b.co_ids) ? b.co_ids : []).map(String))].filter(x => x && x !== coordinator_id);
+    if (coIds.length > 10) fail(400, 'A hub can have up to 10 co-coordinators.');
+    const lookup = async id => {
+      const s = await F.getDoc(d('users/' + id));
       if (!s.exists() || s.data().disabled) fail(400, 'The selected coordinator does not exist.');
-      coordUser = { id: s.id, ...s.data() };
-      coordinator = { id: s.id, name: coordUser.name, email: coordUser.email, phone: coordUser.phone || null };
-    }
-    return { f: { name, country, city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100), coordinator_id, coordinator }, coordUser };
+      return { id: s.id, ...s.data() };
+    };
+    const coordUser = coordinator_id ? await lookup(coordinator_id) : null;
+    const coUsers = await Promise.all(coIds.map(lookup));
+    const cardOf = x => ({ id: x.id, name: x.name, email: x.email, phone: x.phone || null });
+    return {
+      f: { name, country, city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100),
+        coordinator_id, coordinator: coordUser ? cardOf(coordUser) : null, co_ids: coIds, co: coUsers.map(cardOf) },
+      team: [coordUser, ...coUsers].filter(Boolean),
+    };
   }
+  // Give the coordinator role to people assigned to a hub who were ordinary members.
+  const promoteTeam = (B, team) => team.filter(x => x.role === 'user').forEach(x => B.update(d('users/' + x.id), { role: 'coordinator' }));
 
   // Cross-hub lookups use collection-group indexes (firestore.indexes.json). If those indexes are not
   // deployed yet, fall back to reading hub by hub / event by event so the app keeps working.
@@ -351,7 +361,7 @@
           email_verified: !!currentUser.emailVerified, verify_for_admin: owner && !currentUser.emailVerified },
         memberships: mem.map(m => ({ m: m.data(), h: hubs.get(m.data().hub_id) })).filter(x => x.h)
           .map(({ m, h }) => ({ status: m.status, id: h.id, name: h.name, country: h.country, city: h.city })),
-        coordinating: [...hubs.values()].filter(h => h.coordinator_id === u.id).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city })),
+        coordinating: [...hubs.values()].filter(h => leads(u, h)).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city })),
         registrations: await withThumbs(myEvents),
       };
     }, true],
@@ -430,14 +440,16 @@
       await live();
       const h = hubs.get(id) || fail(404, 'Hub not found.');
       const manage = canManage(u, id), score = hubScores().find(s => s.id === id);
-      const [coordProf, mine, members] = await Promise.all([
+      const [coordProf, coProfs, mine, members] = await Promise.all([
         profile(h.coordinator_id),
+        Promise.all((h.co || []).map(c => profile(c.id))),
         F.getDoc(d(`hubs/${id}/members/${u.id}`)).then(snapData).catch(() => null),
         manage ? F.getDocs(col(`hubs/${id}/members`)).then(s => s.docs.map(x => x.data())) : null,
       ]);
       const evs = await withThumbs([...events.values()].filter(e => e.hub_id === id).map(eventRow)
         .sort((a, b) => b.starts_at.localeCompare(a.starts_at)));
-      return { hub: { ...h }, coordinator: h.coordinator ? { ...h.coordinator, avatar_url: coordProf?.avatar || null } : null, score, canManage: manage,
+      return { hub: { ...h }, coordinator: h.coordinator ? { ...h.coordinator, avatar_url: coordProf?.avatar || null } : null,
+        coCoordinators: (h.co || []).map((c, i) => ({ ...c, avatar_url: coProfs[i]?.avatar || null })), score, canManage: manage,
         events: evs, myMembership: mine?.status || null,
         members: members ? members.map(m => ({ ...card(m), status: m.status, created_at: m.created_at }))
           .sort((a, b) => b.status.localeCompare(a.status) || a.name.localeCompare(b.name)) : undefined,
@@ -615,18 +627,25 @@
     }],
     ['POST', R('/admin/hubs'), async (q, b, p, u) => {
       needAdmin(u);
-      const { f, coordUser } = await hubFields(b), ref = F.doc(col('hubs')), B = F.writeBatch(db);
+      const { f, team } = await hubFields(b), ref = F.doc(col('hubs')), B = F.writeBatch(db);
       B.set(ref, { ...f, members_count: 0, created_by: u.id, created_at: sqlNow() });
-      if (coordUser?.role === 'user') B.update(d('users/' + coordUser.id), { role: 'coordinator' });
+      promoteTeam(B, team);
       await B.commit(); usersCache = null;
       return { id: ref.id };
     }],
     ['PUT', R('/admin/hubs/:id'), async (q, b, [id], u) => {
       needAdmin(u); await live(); hubs.get(id) || fail(404, 'Hub not found.');
-      const { f, coordUser } = await hubFields(b), B = F.writeBatch(db);
+      const { f, team } = await hubFields(b), B = F.writeBatch(db);
       B.update(d('hubs/' + id), f);
-      if (coordUser?.role === 'user') B.update(d('users/' + coordUser.id), { role: 'coordinator' });
+      promoteTeam(B, team);
       await B.commit(); usersCache = null;
+      return { ok: true };
+    }],
+    // Coordinators edit their own hub's details (not its name, country or team).
+    ['PUT', R('/hubs/:id'), async (q, b, [id], u) => {
+      await live(); hubs.get(id) || fail(404, 'Hub not found.');
+      if (!canManage(u, id)) fail(403, 'Not allowed.');
+      await F.updateDoc(d('hubs/' + id), { city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100), updated_at: sqlNow() });
       return { ok: true };
     }],
     ['DELETE', R('/admin/hubs/:id'), async (q, b, [id], u) => {
@@ -653,7 +672,13 @@
       if (ts.data().role === 'super_admin') fail(400, 'Remove super admin rights before deleting this account.');
       const B = batcher();
       await queueUserCleanup(B, id);
-      for (const h of hubs.values()) if (h.coordinator_id === id) { B.group(1); B.update(d('hubs/' + h.id), { coordinator_id: null, coordinator: null }); }
+      for (const h of hubs.values()) {
+        if (h.coordinator_id === id) { B.group(1); B.update(d('hubs/' + h.id), { coordinator_id: null, coordinator: null }); }
+        if ((h.co_ids || []).includes(id)) {
+          B.group(1);
+          B.update(d('hubs/' + h.id), { co_ids: h.co_ids.filter(x => x !== id), co: (h.co || []).filter(c => c.id !== id) });
+        }
+      }
       B.group(2); B.delete(d('profiles/' + id));
       B.update(d('users/' + id), { disabled: true, role: 'user' });
       await B.commit(); usersCache = null;

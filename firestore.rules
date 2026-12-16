@@ -34,10 +34,12 @@ service cloud.firestore {
     function isSuper() { return active() && role() == 'super_admin'; }
     function isStaff() { return active() && role() in ['admin', 'super_admin', 'coordinator']; }
     function hubDoc(h) { return get(/databases/$(database)/documents/hubs/$(h)); }
+    // Coordinators and co-coordinators (hubs/{id}.co_ids) manage their hub.
+    function leads(hub) { return hub.coordinator_id == me() || me() in hub.get('co_ids', []); }
     function manages(h) {
       return isAdmin() || (active() && h is string
         && exists(/databases/$(database)/documents/hubs/$(h))
-        && hubDoc(h).data.coordinator_id == me());
+        && leads(hubDoc(h).data));
     }
     // The owner's account becomes super admin automatically once its email is verified.
     // Only a SHA-256 hash of the email is stored here, so the address is not published.
@@ -104,6 +106,8 @@ service cloud.firestore {
         && opt(d.get('description', null), 4000) && opt(d.get('instagram', null), 100)
         && (d.coordinator_id == null || d.coordinator_id is string)
         && (d.coordinator == null || d.coordinator is map)
+        && (d.get('co_ids', []) is list && d.get('co_ids', []).size() <= 10)
+        && (d.get('co', []) is list && d.get('co', []).size() <= 10)
         && d.members_count is int && d.members_count >= 0;
     }
 
@@ -112,10 +116,13 @@ service cloud.firestore {
       allow create: if isAdmin() && validHub(request.resource.data) && request.resource.data.members_count == 0;
       allow delete: if isAdmin();
       allow update: if (isAdmin() && validHub(request.resource.data))
-        // the coordinator keeps the member count and their own contact card up to date
+        // coordinators edit their hub's details and member count, but not its name, country or team
+        || (active() && leads(resource.data)
+          && changedOnly(['city', 'description', 'instagram', 'members_count', 'updated_at'])
+          && validHub(request.resource.data))
+        // the main coordinator keeps their own contact card up to date
         || (active() && resource.data.coordinator_id == me()
-          && (changedOnly(['members_count'])
-            || (changedOnly(['coordinator']) && request.resource.data.coordinator.id == me())))
+          && changedOnly(['coordinator']) && request.resource.data.coordinator.id == me())
         // an approved member leaving lowers the count by one
         || (active() && changedOnly(['members_count'])
           && request.resource.data.members_count == resource.data.members_count - 1

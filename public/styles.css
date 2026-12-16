@@ -567,3 +567,31 @@ tr:last-child td { border-bottom: 0; }
 /* Overflow guards: grid children must be allowed to shrink below their content width */
 .layout > *, .grid > *, .profile-layout > * { min-width: 0; }
 [hidden] { display: none !important; }
+
+/* Searchable country picker */
+.combo { position: relative; }
+.combo-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; text-align: start; font: inherit; color: var(--ink); }
+.combo-val { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.combo-val > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combo-val .ic, .combo-btn > .ic { color: var(--muted); flex: none; }
+.ic.down { transform: rotate(90deg); transition: transform .2s var(--ease); }
+.combo.open .ic.down { transform: rotate(-90deg); }
+.combo-pop { position: absolute; inset-inline: 0; top: calc(100% + 6px); background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-lg); z-index: 20; padding: 8px; }
+.combo-pop .search-input { max-width: none; min-width: 0; }
+.combo-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 260px; overflow: auto; overscroll-behavior: contain; }
+.combo-opt { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; cursor: pointer; }
+.combo-opt > span { flex: 1; }
+.combo-opt .ic { color: var(--brand-ink); }
+.combo-opt:hover, .combo-opt.active { background: var(--brand-soft); }
+.combo-opt[aria-selected="true"] { font-weight: 600; }
+.combo-opt.clear { color: var(--muted); border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; margin-bottom: 4px; }
+.combo-none { padding: 14px 10px; color: var(--muted); text-align: center; }
+[data-motion="on"] .combo-pop:not([hidden]) { animation: pop .16s var(--ease) both; }
+.flag-img.sm { width: 1.3em; height: .98em; }
+
+/* Hub team */
+.sub-label { margin: 16px 0 8px; font-size: .78rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.person.sm { gap: 10px; margin-bottom: 10px; }
+.person.sm b { font-size: .92rem; }
+.stack-sm { display: grid; gap: 8px; }
+.stack-sm:empty { display: none; }

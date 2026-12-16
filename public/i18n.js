@@ -333,6 +333,14 @@
     ["This account has been removed. Contact an admin if you think this is a mistake.", "تمت إزالة هذا الحساب. تواصل مع أحد المشرفين إذا كنت تعتقد أن هذا خطأ.", "Bu hesap kaldırıldı. Bunun bir hata olduğunu düşünüyorsanız bir yöneticiyle iletişime geçin."],
     ["Please enter a valid email.", "يرجى إدخال بريد إلكتروني صالح.", "Lütfen geçerli bir e-posta girin."],
     ["Could not load the app. Check your connection and refresh.", "تعذّر تحميل التطبيق. تحقّق من اتصالك وأعد تحميل الصفحة.", "Uygulama yüklenemedi. Bağlantınızı kontrol edip sayfayı yenileyin."],
+    ["Co-coordinators", "المنسّقون المساعدون", "Yardımcı koordinatörler"],
+    ["They manage this hub just like the coordinator.", "يديرون هذا المركز تمامًا مثل المنسّق.", "Bu hub'ı koordinatör gibi yönetirler."],
+    ["Add a co-coordinator…", "أضف منسّقًا مساعدًا…", "Yardımcı koordinatör ekle…"],
+    ["Only admins can change the hub name, country and team.", "يمكن للمشرفين فقط تغيير اسم المركز والدولة والفريق.", "Hub adını, ülkesini ve ekibini yalnızca yöneticiler değiştirebilir."],
+    ["Search a country…", "ابحث عن دولة…", "Ülke ara…"],
+    ["No country", "بدون دولة", "Ülke yok"],
+    ["No country found.", "لم يتم العثور على دولة.", "Ülke bulunamadı."],
+    ["A hub can have up to 10 co-coordinators.", "يمكن أن يكون للمركز حتى 10 منسّقين مساعدين.", "Bir hub'ın en fazla 10 yardımcı koordinatörü olabilir."],
   ];
   const ar = {}, tr = {};
   for (const [en, a, t] of T) { ar[en] = a; tr[en] = t; }

@@ -113,7 +113,8 @@
   const isAdmin = u => !!u && (u.role === 'admin' || u.role === 'super_admin');
   const isSuper = u => !!u && u.role === 'super_admin';
   const isPast = e => e.starts_at <= sqlNow();
-  const canManage = (u, hubId) => !!u && (isAdmin(u) || hubById(hubId)?.coordinator_id === u.id);
+  const leads = (u, h) => !!u && !!h && (h.coordinator_id === u.id || (h.co_ids || []).includes(u.id));
+  const canManage = (u, hubId) => !!u && (isAdmin(u) || leads(u, hubById(hubId)));
   const regCount = evId => db.registrations.filter(r => r.event_id === evId).length;
   const card = u => u && { id: u.id, name: u.name, email: u.email, phone: u.phone, country: u.country, avatar_url: u.avatar || null };
   const eventRow = e => {
@@ -156,13 +157,17 @@
     if (!name || !country) fail(400, 'Hub name and country are required.');
     const coordinator_id = b.coordinator_id ? Number(b.coordinator_id) : null;
     if (coordinator_id && !user(coordinator_id)) fail(400, 'The selected coordinator does not exist.');
-    return { name, country, city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100), coordinator_id };
+    const co_ids = [...new Set((Array.isArray(b.co_ids) ? b.co_ids : []).map(Number))].filter(x => x && x !== coordinator_id);
+    if (co_ids.length > 10) fail(400, 'A hub can have up to 10 co-coordinators.');
+    if (co_ids.some(x => !user(x))) fail(400, 'The selected coordinator does not exist.');
+    return { name, country, city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100), coordinator_id, co_ids };
   }
   const promote = uid => { const u = uid && user(uid); if (u && u.role === 'user') u.role = 'coordinator'; };
+  const promoteTeam = f => [f.coordinator_id, ...f.co_ids].forEach(promote);
   function deleteUser(id) {
     db.users = db.users.filter(x => x.id !== id); db.memberships = db.memberships.filter(m => m.user_id !== id);
     db.registrations = db.registrations.filter(r => r.user_id !== id);
-    db.hubs.forEach(h => { if (h.coordinator_id === id) h.coordinator_id = null; });
+    db.hubs.forEach(h => { if (h.coordinator_id === id) h.coordinator_id = null; h.co_ids = (h.co_ids || []).filter(x => x !== id); });
   }
 
   // ---------- routes: [method, pattern, handler(query, body, params, me), public?] ----------
@@ -189,7 +194,7 @@
         user: { id: u.id, name: u.name, email: u.email, phone: u.phone, country: u.country, city: u.city, bio: u.bio, role: u.role,
           settings: u.settings, created_at: u.created_at, avatar_url: u.avatar || null },
         memberships: db.memberships.filter(m => m.user_id === u.id).map(m => { const h = hubById(m.hub_id); return { status: m.status, id: h.id, name: h.name, country: h.country, city: h.city }; }),
-        coordinating: db.hubs.filter(h => h.coordinator_id === u.id).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city })),
+        coordinating: db.hubs.filter(h => leads(u, h)).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city })),
         registrations: db.registrations.filter(r => r.user_id === u.id).map(r => eventRow(db.events.find(e => e.id === r.event_id)))
           .sort((a, b) => a.starts_at.localeCompare(b.starts_at)),
       };
@@ -214,7 +219,7 @@
       deleteUser(u.id); localStorage.removeItem(SESSION); return { ok: true };
     }],
     ['GET', /^\/users\/search$/, (q, b, p, u) => {
-      if (!isAdmin(u) && !db.hubs.some(h => h.coordinator_id === u.id)) fail(403, 'Not allowed.');
+      if (!isAdmin(u) && !db.hubs.some(h => leads(u, h))) fail(403, 'Not allowed.');
       const s = String(q.get('q') || '').trim().toLowerCase();
       if (s.length < 2) return [];
       return db.users.filter(x => x.name.toLowerCase().includes(s) || x.email.includes(s))
@@ -237,7 +242,7 @@
     ['GET', /^\/hubs\/(\d+)$/, (q, b, [id], u) => {
       const h = hubById(id) || fail(404, 'Hub not found.'), c = user(h.coordinator_id);
       const score = hubScores().find(s => s.id === id), manage = canManage(u, id);
-      return { hub: { ...h }, coordinator: c ? card(c) : null, score, canManage: manage,
+      return { hub: { ...h }, coordinator: c ? card(c) : null, coCoordinators: (h.co_ids || []).map(user).filter(Boolean).map(card), score, canManage: manage,
         events: db.events.filter(e => e.hub_id === id).map(eventRow).sort((a, b) => b.starts_at.localeCompare(a.starts_at)),
         myMembership: db.memberships.find(m => m.user_id === u.id && m.hub_id === id)?.status || null,
         members: manage ? db.memberships.filter(m => m.hub_id === id).map(m => ({ ...card(user(m.user_id)), status: m.status, created_at: m.created_at }))
@@ -316,7 +321,8 @@
       const scores = Object.fromEntries(hubScores().map(s => [s.id, s]));
       return {
         hubs: [...db.hubs].sort((a, b) => a.country.localeCompare(b.country) || a.name.localeCompare(b.name))
-          .map(h => ({ ...h, coordinator_name: user(h.coordinator_id)?.name || null, coordinator_email: user(h.coordinator_id)?.email || null, ...scores[h.id] })),
+          .map(h => ({ ...h, coordinator_name: user(h.coordinator_id)?.name || null, coordinator_email: user(h.coordinator_id)?.email || null,
+            co: (h.co_ids || []).map(user).filter(Boolean).map(card), ...scores[h.id] })),
         pending: db.memberships.filter(m => m.status === 'pending').map(m => ({ user_id: m.user_id, name: user(m.user_id).name, email: user(m.user_id).email,
           hub_id: m.hub_id, hub_name: hubById(m.hub_id).name, created_at: m.created_at })),
         totals: { users: db.users.length, admins: db.users.filter(isAdmin).length, members: db.memberships.filter(m => m.status === 'approved').length,
@@ -331,11 +337,16 @@
     }],
     ['POST', /^\/admin\/hubs$/, (q, b, p, u) => {
       needAdmin(u); const f = hubFields(b), id = nextId('hubs');
-      db.hubs.push({ id, ...f, created_by: u.id, created_at: sqlNow() }); promote(f.coordinator_id); return { id };
+      db.hubs.push({ id, ...f, created_by: u.id, created_at: sqlNow() }); promoteTeam(f); return { id };
     }],
     ['PUT', /^\/admin\/hubs\/(\d+)$/, (q, b, [id], u) => {
       needAdmin(u); const f = hubFields(b), h = hubById(id) || fail(404, 'Hub not found.');
-      Object.assign(h, f); promote(f.coordinator_id); return { ok: true };
+      Object.assign(h, f); promoteTeam(f); return { ok: true };
+    }],
+    ['PUT', /^\/hubs\/(\d+)$/, (q, b, [id], u) => {
+      const h = hubById(id) || fail(404, 'Hub not found.');
+      if (!canManage(u, id)) fail(403, 'Not allowed.');
+      Object.assign(h, { city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100) }); return { ok: true };
     }],
     ['DELETE', /^\/admin\/hubs\/(\d+)$/, (q, b, [id], u) => {
       needAdmin(u);

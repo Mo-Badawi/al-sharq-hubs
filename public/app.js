@@ -426,7 +426,7 @@ routes.signup = (_, query) => {
       <label>${esc(t('Email'))}<input name="email" type="email" required autocomplete="email" /></label>
       <div class="two">
         <label>${esc(t('Country'))}${countrySelect('country', '')}</label>
-        <label>${esc(t('Phone'))} <span class="opt">${esc(t('optional'))}</span><input name="phone" type="tel" autocomplete="tel" /></label>
+        <label><span>${esc(t('Phone'))} <span class=\"opt\">${esc(t('optional'))}</span></span><input name="phone" type="tel" autocomplete="tel" /></label>
       </div>
       <label>${esc(t('Password'))}<input name="password" type="password" required minlength="8" autocomplete="new-password" />
         <span class="hint">${esc(t('At least 8 characters.'))}</span></label>
@@ -450,13 +450,76 @@ routes.signup = (_, query) => {
     });
   };
 };
-function countrySelect(name, value, { required = false, allowEmpty = true } = {}) {
-  const opts = COUNTRY_LIST.map(c => [c, countryName(c)]).sort((a, b) => a[1].localeCompare(b[1], LOCALE()));
-  const known = !value || COUNTRY_LIST.includes(value);
-  return `<select name="${name}" ${required ? 'required' : ''}>${allowEmpty ? `<option value="">${esc(t('Select a country'))}</option>` : ''}
-    ${!known ? `<option selected value="${esc(value)}">${esc(value)}</option>` : ''}
-    ${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+// Searchable country picker. Keeps a hidden <input name=...> so forms read it like a normal field.
+function countrySelect(name, value, { allowEmpty = true } = {}) {
+  const label = value ? countryName(value) : t('Select a country');
+  return `<div class="combo" data-combo data-empty="${allowEmpty ? 1 : 0}">
+    <input type="hidden" name="${esc(name)}" value="${esc(value || '')}" />
+    <button type="button" class="input combo-btn" aria-haspopup="listbox" aria-expanded="false">
+      <span class="combo-val">${value ? flag(value, 'sm') : ic('globe')}<span class="${value ? '' : 'muted'}">${esc(label)}</span></span>${ic('chevron', 'down')}</button>
+    <div class="combo-pop" hidden>
+      <div class="search-input">${ic('search')}<input class="input combo-search" type="search" placeholder="${esc(t('Search a country…'))}" autocomplete="off" aria-label="${esc(t('Search a country…'))}" /></div>
+      <ul class="combo-list" role="listbox"></ul>
+    </div></div>`;
 }
+const fold = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[ıİ]/g, 'i');
+function comboOptions(q) {
+  const f = fold(q.trim());
+  return COUNTRY_LIST.map(c => ({ value: c, label: countryName(c) }))
+    .filter(o => !f || fold(o.label).includes(f) || fold(o.value).includes(f) || fold(flagCode(o.value)) === f)
+    .sort((a, b) => {
+      if (f) { const sa = fold(a.label).startsWith(f), sb = fold(b.label).startsWith(f); if (sa !== sb) return sa ? -1 : 1; }
+      return a.label.localeCompare(b.label, LOCALE());
+    });
+}
+function comboOpen(combo) {
+  document.querySelectorAll('.combo.open').forEach(c => c !== combo && comboClose(c));
+  const pop = $('.combo-pop', combo), search = $('.combo-search', combo);
+  combo.classList.add('open'); pop.hidden = false; $('.combo-btn', combo).setAttribute('aria-expanded', 'true');
+  search.value = ''; comboRender(combo); search.focus();
+}
+function comboClose(combo, focusBtn = false) {
+  combo.classList.remove('open'); $('.combo-pop', combo).hidden = true; $('.combo-btn', combo).setAttribute('aria-expanded', 'false');
+  if (focusBtn) $('.combo-btn', combo).focus();
+}
+function comboRender(combo) {
+  const q = $('.combo-search', combo).value, cur = $('input[type=hidden]', combo).value;
+  const opts = comboOptions(q).slice(0, 300);
+  const clear = combo.dataset.empty === '1' && !q && cur ? `<li role="option" class="combo-opt clear" data-v="">${ic('x')}<span>${esc(t('No country'))}</span></li>` : '';
+  $('.combo-list', combo).innerHTML = clear + (opts.map((o, i) => `<li role="option" class="combo-opt ${i === 0 && q ? 'active' : ''}" aria-selected="${o.value === cur}" data-v="${esc(o.value)}">
+    ${flag(o.value, 'sm')}<span>${esc(o.label)}</span>${o.value === cur ? ic('check') : ''}</li>`).join('')
+    || `<li class="combo-none">${esc(t('No country found.'))}</li>`);
+}
+function comboPick(combo, v) {
+  $('input[type=hidden]', combo).value = v;
+  $('.combo-val', combo).innerHTML = v ? `${flag(v, 'sm')}<span>${esc(countryName(v))}</span>` : `${ic('globe')}<span class="muted">${esc(t('Select a country'))}</span>`;
+  $('input[type=hidden]', combo).dispatchEvent(new Event('change', { bubbles: true }));
+  Sound.play('tap'); comboClose(combo, true);
+}
+document.addEventListener('click', e => {
+  const btn = e.target.closest('.combo-btn'), opt = e.target.closest('.combo-opt'), combo = e.target.closest('.combo');
+  if (btn) { const c = btn.closest('.combo'); c.classList.contains('open') ? comboClose(c) : comboOpen(c); return; }
+  if (opt) { comboPick(opt.closest('.combo'), opt.dataset.v); return; }
+  if (!combo) document.querySelectorAll('.combo.open').forEach(c => comboClose(c));
+});
+document.addEventListener('input', e => { if (e.target.classList.contains('combo-search')) comboRender(e.target.closest('.combo')); });
+document.addEventListener('keydown', e => {
+  const combo = e.target.closest?.('.combo');
+  if (!combo) return;
+  if (e.target.classList.contains('combo-btn') && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') && !combo.classList.contains('open')) {
+    e.preventDefault(); comboOpen(combo); return;
+  }
+  if (!combo.classList.contains('open')) return;
+  const items = $$('.combo-opt', combo), i = items.findIndex(x => x.classList.contains('active'));
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); comboClose(combo, true); }
+  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const n = items.length ? (e.key === 'ArrowDown' ? Math.min(items.length - 1, i + 1) : Math.max(0, i - 1)) : -1;
+    items.forEach((x, k) => x.classList.toggle('active', k === n)); items[n]?.scrollIntoView({ block: 'nearest' });
+  } else if (e.key === 'Enter') {
+    e.preventDefault(); const pick = items[i >= 0 ? i : 0]; if (pick) comboPick(combo, pick.dataset.v);
+  } else if (e.key === 'Tab') comboClose(combo);
+}, true);
 
 // ---------- home: hubs ----------
 routes[''] = async (_, query) => {
@@ -515,6 +578,7 @@ routes.hubs = (_, query) => { location.replace('#/' + (query.toString() ? '?' + 
 routes.hub = async id => {
   const d = await api('/hubs/' + id);
   const { hub, coordinator, score, events, canManage, myMembership, members } = d;
+  const coCoordinators = d.coCoordinators || [];
   const upcoming = events.filter(e => !isPast(e.starts_at)).reverse(), past = events.filter(e => isPast(e.starts_at));
   const approved = (members || []).filter(m => m.status === 'approved'), pending = (members || []).filter(m => m.status === 'pending');
   const action = canManage
@@ -545,7 +609,7 @@ routes.hub = async id => {
       ${canManage ? `<div class="row toolbar">
         <button class="btn" id="addEvent">${ic('calplus')}${esc(t('New event'))}</button>
         <button class="btn outline" id="addMember">${ic('users')}${esc(t('Add member'))}</button>
-        ${isAdmin() ? `<button class="btn ghost" id="editHub">${ic('edit')}${esc(t('Edit hub'))}</button>` : ''}</div>` : ''}
+        <button class="btn ghost" id="editHub">${ic('edit')}${esc(t('Edit hub'))}</button></div>` : ''}
       <div id="tabBody"></div>
     </div>
     <aside class="side">
@@ -555,7 +619,9 @@ routes.hub = async id => {
         <div><b>${esc(coordinator.name)}</b>
           <a class="link-row small" href="mailto:${esc(coordinator.email)}">${ic('mail')}${esc(coordinator.email)}</a>
           ${coordinator.phone ? `<a class="link-row small" href="tel:${esc(coordinator.phone)}">${ic('phone')}${esc(coordinator.phone)}</a>` : ''}</div></div>`
-        : `<p class="muted">${esc(t('Not assigned yet.'))}</p>`}</div>
+        : `<p class="muted">${esc(t('Not assigned yet.'))}</p>`}
+        ${coCoordinators.length ? `<h4 class="sub-label">${esc(t('Co-coordinators'))}</h4>${coCoordinators.map(c => `<div class="person sm">${avatar(c, 'sm')}
+          <div><b>${esc(c.name)}</b><a class="link-row small" href="mailto:${esc(c.email)}">${ic('mail')}${esc(c.email)}</a></div></div>`).join('')}` : ''}</div>
       <div class="card"><h3>${esc(t('Activity'))}</h3>
         <div class="kv"><span>${esc(t('Events held'))}</span><b>${score?.past_events ?? 0}</b></div>
         <div class="kv"><span>${esc(t('Attendees'))}</span><b>${score?.attendees ?? 0}</b></div>
@@ -599,7 +665,7 @@ routes.hub = async id => {
   });
   $('#addEvent')?.addEventListener('click', () => eventForm(hub.id));
   $('#addMember')?.addEventListener('click', () => memberForm(hub));
-  $('#editHub')?.addEventListener('click', () => hubForm(hub));
+  $('#editHub')?.addEventListener('click', () => (isAdmin() ? hubForm({ ...hub, co: coCoordinators }) : hubDetailsForm(hub)));
 };
 
 // ---------- events ----------
@@ -1025,13 +1091,16 @@ function memberForm(hub) {
 
 function hubForm(h) {
   h = h || {};
-  let coordinator = h.coordinator_id ? { id: h.coordinator_id, name: h.coordinator_name, email: h.coordinator_email } : null;
+  let coordinator = h.coordinator_id ? { id: h.coordinator_id, name: h.coordinator_name || h.coordinator?.name, email: h.coordinator_email || h.coordinator?.email } : null;
+  let team = (h.co || []).map(c => ({ id: c.id, name: c.name, email: c.email }));
   modal(h.id ? t('Edit hub') : t('New hub'), `<form class="form" id="hf">
     <label>${esc(t('Hub name'))}<input name="name" required value="${esc(h.name)}" placeholder="${esc(t('e.g. Cairo Hub'))}" /></label>
-    <div class="two"><label>${esc(t('Country'))}${countrySelect('country', h.country || '', { required: true })}</label>
+    <div class="two"><label>${esc(t('Country'))}${countrySelect('country', h.country || '', { allowEmpty: false })}</label>
       <label>${esc(t('City'))}<input name="city" value="${esc(h.city)}" /></label></div>
     <div class="field"><span class="label">${esc(t('Coordinator'))}</span><div id="coordBox"></div><div id="coordPicker"></div>
       <span class="hint">${esc(t('Must already have an account. They get the coordinator role automatically.'))}</span></div>
+    <div class="field"><span class="label">${esc(t('Co-coordinators'))} <span class="opt">${esc(t('optional'))}</span></span><div id="coBox" class="stack-sm"></div><div id="coPicker"></div>
+      <span class="hint">${esc(t('They manage this hub just like the coordinator.'))}</span></div>
     <label>${esc(t('Instagram'))}<input name="instagram" placeholder="@hubname" value="${esc(h.instagram)}" /></label>
     <label>${esc(t('Description'))}<textarea name="description" rows="4">${esc(h.description)}</textarea></label>
     <div class="error" id="hErr"></div>
@@ -1042,15 +1111,40 @@ function hubForm(h) {
       $('#coordPicker', box).hidden = !!coordinator;
       $('#clearCoord', box)?.addEventListener('click', () => { coordinator = null; drawCoord(); });
     };
-    userPicker($('#coordPicker', box), { placeholder: t('Search by name or email…'), onPick: u => { coordinator = u; drawCoord(); } });
-    drawCoord();
+    userPicker($('#coordPicker', box), { placeholder: t('Search by name or email…'), onPick: u => { coordinator = u; team = team.filter(x => x.id !== u.id); drawCoord(); drawTeam(); } });
+    const drawTeam = () => {
+      $('#coBox', box).innerHTML = team.map(c => `<div class="person-row card picked">${avatar(c, 'sm')}<div class="grow"><b>${esc(c.name)}</b>
+        <div class="small muted">${esc(c.email || '')}</div></div><button type="button" class="icon-btn" data-rmco="${esc(c.id)}" aria-label="${esc(t('Remove'))}">${ic('x')}</button></div>`).join('');
+      $$('[data-rmco]', box).forEach(b => b.onclick = () => { team = team.filter(x => String(x.id) !== b.dataset.rmco); drawTeam(); });
+    };
+    userPicker($('#coPicker', box), { placeholder: t('Add a co-coordinator…'), onPick: u => {
+      if (String(u.id) !== String(coordinator?.id) && !team.some(x => String(x.id) === String(u.id))) team.push(u);
+      drawTeam();
+    } });
+    drawCoord(); drawTeam();
     $('#hf', box).onsubmit = ev => { ev.preventDefault(); withBusy(ev.submitter, async () => {
-      const body = { ...formData(ev.target), coordinator_id: coordinator?.id || null };
+      const body = { ...formData(ev.target), coordinator_id: coordinator?.id || null, co_ids: team.map(x => x.id) };
       try {
         if (h.id) await api('/admin/hubs/' + h.id, { method: 'PUT', body });
         else { const r = await api('/admin/hubs', { method: 'POST', body }); close(); Sound.play('celebrate'); toast(t('Hub created')); location.hash = '#/hub/' + r.id; return; }
         close(); toast(t('Hub saved')); router({ quiet: true });
       } catch (err) { $('#hErr', box).textContent = err.message; Sound.play('error'); }
+    }); };
+  });
+}
+
+// Coordinators edit the details of their own hub (admins use hubForm for everything).
+function hubDetailsForm(h) {
+  modal(t('Edit hub'), `<form class="form" id="hdf">
+    <p class="muted small">${esc(t('Only admins can change the hub name, country and team.'))}</p>
+    <label>${esc(t('City'))}<input name="city" value="${esc(h.city)}" /></label>
+    <label>${esc(t('Instagram'))}<input name="instagram" placeholder="@hubname" value="${esc(h.instagram)}" /></label>
+    <label>${esc(t('Description'))}<textarea name="description" rows="5">${esc(h.description)}</textarea></label>
+    <div class="error" id="hdErr"></div>
+    <div class="row end"><button class="btn">${esc(t('Save hub'))}</button></div></form>`, (box, close) => {
+    $('#hdf', box).onsubmit = ev => { ev.preventDefault(); withBusy(ev.submitter, async () => {
+      try { await api('/hubs/' + h.id, { method: 'PUT', body: formData(ev.target) }); close(); toast(t('Hub saved')); router({ quiet: true }); }
+      catch (err) { $('#hdErr', box).textContent = err.message; Sound.play('error'); }
     }); };
   });
 }
@@ -1069,15 +1163,15 @@ function eventForm(hubId, ev) {
     <label>${esc(t('Title'))}<input name="title" required value="${esc(ev.title)}" /></label>
     <div class="two">
       <label>${esc(t('Starts'))}<input name="starts_at" type="datetime-local" required value="${ev.starts_at ? toLocalInput(ev.starts_at) : ''}" /></label>
-      <label>${esc(t('Ends'))} <span class="opt">${esc(t('optional'))}</span><input name="ends_at" type="datetime-local" value="${ev.ends_at ? toLocalInput(ev.ends_at) : ''}" /></label>
+      <label><span>${esc(t('Ends'))} <span class=\"opt\">${esc(t('optional'))}</span></span><input name="ends_at" type="datetime-local" value="${ev.ends_at ? toLocalInput(ev.ends_at) : ''}" /></label>
     </div>
     <div class="two">
       <label>${esc(t('Category'))}<select name="category"><option value="">—</option>${CATEGORIES.map(c => `<option value="${c}" ${ev.category === c ? 'selected' : ''}>${esc(t(c))}</option>`).join('')}
         ${ev.category && !CATEGORIES.includes(ev.category) ? `<option selected>${esc(ev.category)}</option>` : ''}</select></label>
-      <label>${esc(t('Capacity'))} <span class="opt">${esc(t('optional'))}</span><input name="capacity" type="number" min="1" value="${ev.capacity ?? ''}" /></label>
+      <label><span>${esc(t('Capacity'))} <span class=\"opt\">${esc(t('optional'))}</span></span><input name="capacity" type="number" min="1" value="${ev.capacity ?? ''}" /></label>
     </div>
     <label>${esc(t('Location'))}<input name="location" value="${esc(ev.location)}" placeholder="${esc(t('Venue name and address'))}" /></label>
-    <label>${esc(t('Link to attend'))} <span class="opt">${esc(t('optional'))}</span><input name="attend_link" type="url" value="${esc(ev.attend_link)}" placeholder="https://" />
+    <label><span>${esc(t('Link to attend'))} <span class=\"opt\">${esc(t('optional'))}</span></span><input name="attend_link" type="url" value="${esc(ev.attend_link)}" placeholder="https://" />
       <span class="hint">${esc(t('Zoom, Google Meet or a registration form. Shown to people after they register.'))}</span></label>
     <label>${esc(t('Description'))}<textarea name="description" rows="5">${esc(ev.description)}</textarea></label>
     <label class="check"><input type="checkbox" name="members_only" ${ev.members_only ? 'checked' : ''} /> ${esc(t('Only hub members can register'))}</label>

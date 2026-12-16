@@ -118,8 +118,12 @@ const canManageHub = (user, hubId) => {
   if (!user) return false;
   if (isAdmin(user)) return true;
   const h = one('SELECT coordinator_id FROM hubs WHERE id=?', hubId);
-  return !!h && h.coordinator_id === user.id;
+  if (!h) return false;
+  return h.coordinator_id === user.id || !!one('SELECT 1 AS x FROM hub_co WHERE hub_id=? AND user_id=?', hubId, user.id);
 };
+const LEADS_SQL = '(h.coordinator_id=? OR EXISTS (SELECT 1 FROM hub_co c WHERE c.hub_id=h.id AND c.user_id=?))';
+const coCoordinators = hubId => all(`SELECT u.id,u.name,u.email,u.phone, ${AVATAR_URL} AS avatar_url FROM hub_co c
+  JOIN users u ON u.id=c.user_id WHERE c.hub_id=? ORDER BY u.name`, hubId);
 
 const AVATAR_URL = `CASE WHEN u.avatar IS NOT NULL THEN 'api/users/' || u.id || '/avatar?v=' || strftime('%s', u.updated_at) END`;
 const POSTER_URL = `CASE WHEN e.poster IS NOT NULL THEN 'api/events/' || e.id || '/poster?v=' || strftime('%s', e.updated_at) END`;
@@ -199,7 +203,7 @@ app.get('/api/me', (req, res) => {
   res.json({
     user: u,
     memberships: all(`SELECT m.status, h.id, h.name, h.country, h.city FROM memberships m JOIN hubs h ON h.id=m.hub_id WHERE m.user_id=? ORDER BY h.name`, u.id),
-    coordinating: all('SELECT id,name,country,city FROM hubs WHERE coordinator_id=? ORDER BY name', u.id),
+    coordinating: all(`SELECT h.id,h.name,h.country,h.city FROM hubs h WHERE ${LEADS_SQL} ORDER BY h.name`, u.id, u.id),
     registrations: all(`${EVENT_SELECT} JOIN registrations r ON r.event_id=e.id WHERE r.user_id=? ORDER BY e.starts_at`, u.id),
   });
 });
@@ -241,7 +245,7 @@ app.get('/api/users/:id/avatar', requireAuth, (req, res) => {
 
 // Find registered people to add to a hub (admins and coordinators only).
 app.get('/api/users/search', requireAuth, (req, res) => {
-  if (!isAdmin(req.user) && !one('SELECT id FROM hubs WHERE coordinator_id=?', req.user.id)) fail(403, 'Not allowed.');
+  if (!isAdmin(req.user) && !one(`SELECT h.id FROM hubs h WHERE ${LEADS_SQL}`, req.user.id, req.user.id)) fail(403, 'Not allowed.');
   const q = String(req.query.q || '').trim();
   if (q.length < 2) return res.json([]);
   const like = '%' + q.replace(/[\\%_]/g, m => '\\' + m) + '%';
@@ -291,7 +295,7 @@ app.get('/api/hubs/:id', (req, res) => {
     ? all(`SELECT u.id,u.name,u.email,u.phone,u.country,m.status,m.created_at, ${AVATAR_URL} AS avatar_url FROM memberships m
         JOIN users u ON u.id=m.user_id WHERE m.hub_id=? ORDER BY m.status DESC, u.name`, id)
     : undefined;
-  res.json({ hub, coordinator, score, canManage, myMembership, members, membersCount: score?.members_count || 0,
+  res.json({ hub, coordinator, coCoordinators: coCoordinators(id), score, canManage, myMembership, members, membersCount: score?.members_count || 0,
     events: all(`${EVENT_SELECT} WHERE e.hub_id=? ORDER BY e.starts_at DESC`, id) });
 });
 
@@ -413,7 +417,7 @@ app.get('/api/admin/overview', requireAdmin, (_req, res) => {
   const scores = Object.fromEntries(hubScores().map(s => [s.id, s]));
   res.json({
     hubs: all(`SELECT h.*, u.name AS coordinator_name, u.email AS coordinator_email FROM hubs h
-      LEFT JOIN users u ON u.id=h.coordinator_id ORDER BY h.country,h.name`).map(h => ({ ...h, ...scores[h.id] })),
+      LEFT JOIN users u ON u.id=h.coordinator_id ORDER BY h.country,h.name`).map(h => ({ ...h, co: coCoordinators(h.id), ...scores[h.id] })),
     pending: all(`SELECT u.id AS user_id,u.name,u.email,h.id AS hub_id,h.name AS hub_name,m.created_at FROM memberships m
       JOIN users u ON u.id=m.user_id JOIN hubs h ON h.id=m.hub_id WHERE m.status='pending' ORDER BY m.created_at`),
     totals: {
@@ -441,21 +445,38 @@ function hubFields(b) {
   if (!name || !country) fail(400, 'Hub name and country are required.');
   const coord = b.coordinator_id ? Number(b.coordinator_id) : null;
   if (coord && !one('SELECT id FROM users WHERE id=?', coord)) fail(400, 'The selected coordinator does not exist.');
-  return [name, country, str(b.city, 80), str(b.description, 4000), str(b.instagram, 100), coord];
+  const co = [...new Set((Array.isArray(b.co_ids) ? b.co_ids : []).map(Number))].filter(x => x && x !== coord);
+  if (co.length > 10) fail(400, 'A hub can have up to 10 co-coordinators.');
+  if (co.some(x => !one('SELECT id FROM users WHERE id=?', x))) fail(400, 'The selected coordinator does not exist.');
+  return { f: [name, country, str(b.city, 80), str(b.description, 4000), str(b.instagram, 100), coord], co };
 }
 function promoteCoordinator(uid) {
   if (uid) run("UPDATE users SET role='coordinator' WHERE id=? AND role='user'", uid);
 }
+function saveTeam(hubId, coord, co) {
+  run('DELETE FROM hub_co WHERE hub_id=?', hubId);
+  for (const uid of co) run('INSERT INTO hub_co (hub_id,user_id) VALUES (?,?)', hubId, uid);
+  [coord, ...co].forEach(promoteCoordinator);
+}
 app.post('/api/admin/hubs', requireAdmin, (req, res) => {
-  const f = hubFields(req.body);
+  const { f, co } = hubFields(req.body);
   const r = run('INSERT INTO hubs (name,country,city,description,instagram,coordinator_id,created_by) VALUES (?,?,?,?,?,?,?)', ...f, req.user.id);
-  promoteCoordinator(f[5]);
+  saveTeam(Number(r.lastInsertRowid), f[5], co);
   res.json({ id: Number(r.lastInsertRowid) });
 });
 app.put('/api/admin/hubs/:id', requireAdmin, (req, res) => {
-  const f = hubFields(req.body);
-  run('UPDATE hubs SET name=?,country=?,city=?,description=?,instagram=?,coordinator_id=? WHERE id=?', ...f, Number(req.params.id));
-  promoteCoordinator(f[5]);
+  const { f, co } = hubFields(req.body), id = Number(req.params.id);
+  run('UPDATE hubs SET name=?,country=?,city=?,description=?,instagram=?,coordinator_id=? WHERE id=?', ...f, id);
+  saveTeam(id, f[5], co);
+  res.json({ ok: true });
+});
+// Coordinators edit their own hub's details (not its name, country or team).
+app.put('/api/hubs/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!one('SELECT id FROM hubs WHERE id=?', id)) fail(404, 'Hub not found.');
+  if (!canManageHub(req.user, id)) fail(403, 'Not allowed.');
+  const b = req.body;
+  run('UPDATE hubs SET city=?,description=?,instagram=? WHERE id=?', str(b.city, 80), str(b.description, 4000), str(b.instagram, 100), id);
   res.json({ ok: true });
 });
 app.delete('/api/admin/hubs/:id', requireAdmin, (req, res) => {
