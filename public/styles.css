@@ -595,3 +595,9 @@ tr:last-child td { border-bottom: 0; }
 .person.sm b { font-size: .92rem; }
 .stack-sm { display: grid; gap: 8px; }
 .stack-sm:empty { display: none; }
+
+/* Google sign-in */
+.btn.google { background: var(--surface); color: var(--ink); border-color: var(--line); font-weight: 500; margin: 14px 0 4px; }
+.btn.google:hover { background: var(--bg); box-shadow: var(--shadow); }
+.btn.google.busy::after { border-color: var(--line); border-top-color: var(--ink); }
+.g-logo { width: 18px; height: 18px; flex: none; }

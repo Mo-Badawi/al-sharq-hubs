@@ -341,6 +341,15 @@
     ["No country", "بدون دولة", "Ülke yok"],
     ["No country found.", "لم يتم العثور على دولة.", "Ülke bulunamadı."],
     ["A hub can have up to 10 co-coordinators.", "يمكن أن يكون للمركز حتى 10 منسّقين مساعدين.", "Bir hub'ın en fazla 10 yardımcı koordinatörü olabilir."],
+    ["Continue with Google", "المتابعة باستخدام Google", "Google ile devam et"],
+    ["or", "أو", "veya"],
+    ["Sign-in method", "طريقة تسجيل الدخول", "Giriş yöntemi"],
+    ["You sign in with your Google account.", "تسجّل الدخول باستخدام حساب Google الخاص بك.", "Google hesabınızla giriş yapıyorsunuz."],
+    ["Confirm with your Google account. This cannot be undone.", "أكّد باستخدام حساب Google. لا يمكن التراجع عن ذلك.", "Google hesabınızla onaylayın. Bu işlem geri alınamaz."],
+    ["Please choose the same Google account you signed in with.", "يرجى اختيار حساب Google نفسه الذي سجّلت الدخول به.", "Lütfen giriş yaptığınız Google hesabını seçin."],
+    ["Google sign-in is not set up for this website yet.", "لم يتم إعداد تسجيل الدخول عبر Google لهذا الموقع بعد.", "Google ile giriş bu site için henüz ayarlanmadı."],
+    ["This email already has an account. Sign in with your password.", "هذا البريد مرتبط بحساب بالفعل. سجّل الدخول بكلمة المرور.", "Bu e-postanın zaten bir hesabı var. Şifrenizle giriş yapın."],
+    ["Sign-in was cancelled.", "تم إلغاء تسجيل الدخول.", "Giriş iptal edildi."],
   ];
   const ar = {}, tr = {};
   for (const [en, a, t] of T) { ar[en] = a; tr[en] = t; }

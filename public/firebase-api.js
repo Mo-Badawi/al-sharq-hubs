@@ -44,6 +44,8 @@
         currentUser = u; resolve();
       }));
       await authReady;
+      // finishes a Google sign-in that fell back to a full-page redirect
+      if (!currentUser) await F.getRedirectResult(auth).then(r => { if (r?.user) currentUser = r.user; }).catch(() => {});
     })();
     return initPromise;
   }
@@ -288,6 +290,10 @@
     'auth/too-many-requests': 'Too many attempts. Please wait a few minutes and try again.',
     'auth/network-request-failed': 'Network error. Check your connection and try again.',
     'auth/requires-recent-login': 'Please sign out and sign in again, then retry.',
+    'auth/unauthorized-domain': 'Google sign-in is not set up for this website yet.',
+    'auth/operation-not-allowed': 'Google sign-in is not set up for this website yet.',
+    'auth/account-exists-with-different-credential': 'This email already has an account. Sign in with your password.',
+    'auth/popup-closed-by-user': 'Sign-in was cancelled.',
     'permission-denied': 'You do not have permission to do that.',
     'unavailable': 'Network error. Check your connection and try again.',
   };
@@ -308,6 +314,29 @@
       await F.setDoc(d('profiles/' + cred.user.uid), { name, avatar: null, country });
       F.sendEmailVerification(cred.user).catch(() => {});
       meCache = null;
+      return { ok: true };
+    }, true],
+    ['POST', R('/auth/google'), async (_, b) => {
+      const provider = new F.GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      let cred;
+      try { cred = await F.signInWithPopup(auth, provider); }
+      catch (e) {
+        if (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment') {
+          await F.signInWithRedirect(auth, provider); return { redirecting: true };
+        }
+        if (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request') return { cancelled: true };
+        throw e;
+      }
+      currentUser = cred.user; meCache = null;
+      // first Google sign-in: create the account's profile
+      if (!(await F.getDoc(d('users/' + cred.user.uid))).exists()) {
+        const name = str(cred.user.displayName, 100) || (cred.user.email || 'Member').split('@')[0];
+        await F.setDoc(d('users/' + cred.user.uid), { name, email: cred.user.email, phone: null, country: null, city: null, bio: null,
+          role: 'user', settings: cleanSettings(b.settings), created_at: sqlNow(), updated_at: sqlNow() });
+        await F.setDoc(d('profiles/' + cred.user.uid), { name, avatar: null, country: null });
+        return { ok: true, created: true };
+      }
       return { ok: true };
     }, true],
     ['POST', R('/auth/login'), async (_, b) => {
@@ -331,7 +360,7 @@
       if (!currentUser) return { user: null };
       let u = await me(false);
       if (!u) { // account exists in Auth but its profile was never saved (e.g. interrupted sign-up)
-        const name = (currentUser.email || 'Member').split('@')[0];
+        const name = str(currentUser.displayName, 100) || (currentUser.email || 'Member').split('@')[0];
         await F.setDoc(d('users/' + currentUser.uid), { name, email: currentUser.email, phone: null, country: null, city: null, bio: null,
           role: 'user', settings: null, created_at: sqlNow(), updated_at: sqlNow() });
         await F.setDoc(d('profiles/' + currentUser.uid), { name, avatar: null, country: null });
@@ -358,7 +387,8 @@
       return {
         user: { id: u.id, name: u.name, email: u.email, phone: u.phone || null, country: u.country || null, city: u.city || null, bio: u.bio || null,
           role: u.role, settings: u.settings || null, created_at: u.created_at, avatar_url: prof?.avatar || null,
-          email_verified: !!currentUser.emailVerified, verify_for_admin: owner && !currentUser.emailVerified },
+          email_verified: !!currentUser.emailVerified, verify_for_admin: owner && !currentUser.emailVerified,
+          providers: currentUser.providerData.map(x => x.providerId) },
         memberships: mem.map(m => ({ m: m.data(), h: hubs.get(m.data().hub_id) })).filter(x => x.h)
           .map(({ m, h }) => ({ status: m.status, id: h.id, name: h.name, country: h.country, city: h.city })),
         coordinating: [...hubs.values()].filter(h => leads(u, h)).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city })),
@@ -396,8 +426,13 @@
       return { ok: true };
     }],
     ['DELETE', R('/me'), async (q, b, p, u) => {
-      try { await F.reauthenticateWithCredential(currentUser, F.EmailAuthProvider.credential(currentUser.email, String(b.password || ''))); }
-      catch (e) { if (e.code === 'auth/too-many-requests') throw e; fail(400, 'Your current password is not correct.'); }
+      if (b.google) {
+        try { await F.reauthenticateWithPopup(currentUser, new F.GoogleAuthProvider()); }
+        catch (e) { if (e.code === 'auth/user-mismatch') fail(400, 'Please choose the same Google account you signed in with.'); throw e; }
+      } else {
+        try { await F.reauthenticateWithCredential(currentUser, F.EmailAuthProvider.credential(currentUser.email, String(b.password || ''))); }
+        catch (e) { if (e.code === 'auth/too-many-requests') throw e; fail(400, 'Your current password is not correct.'); }
+      }
       if (u.role === 'super_admin' && (await allUsers(true)).filter(x => x.role === 'super_admin').length <= 1)
         fail(400, 'You are the only super admin. Make someone else a super admin first.');
       await live();

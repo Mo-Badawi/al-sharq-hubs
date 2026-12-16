@@ -368,11 +368,26 @@ function authLayout(inner) {
 function bindLangSwitch() {
   $$('[data-lang]').forEach(b => b.onclick = () => { Sound.play('toggle'); updateSettings({ lang: b.dataset.lang }); });
 }
+const GOOGLE_LOGO = `<svg class="g-logo" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>`;
+function bindGoogle(next) {
+  $('#googleBtn')?.addEventListener('click', ev => withBusy(ev.currentTarget, async () => {
+    try {
+      const r = await api('/auth/google', { method: 'POST', body: { settings: SETTINGS } });
+      if (r.cancelled || r.redirecting) return;
+      await loadMe(true);
+      if (r.created) { Sound.play('celebrate'); confetti(ev.currentTarget); toast(t('Welcome to Al Sharq Hubs!')); }
+      else toast(t('Welcome, {name}!', { name: ME.user.name.split(' ')[0] }));
+      location.hash = next;
+    } catch (err) { $('#authErr').textContent = err.message; Sound.play('error'); }
+  }));
+}
 routes.login = (_, query) => {
   const next = query.get('next') || '#/';
   app.innerHTML = authLayout(`
     <h2>${esc(t('Welcome back'))}</h2>
     <p class="muted">${esc(t('Sign in to explore hubs and register for events.'))}</p>
+    ${FIREBASE_MODE ? `<button type="button" class="btn google block" id="googleBtn">${GOOGLE_LOGO}${esc(t('Continue with Google'))}</button>
+      <div class="divider"><span>${esc(t('or'))}</span></div>` : ''}
     <form class="form" id="authForm" novalidate>
       <label>${esc(t('Email'))}<input name="email" type="email" required autocomplete="email" /></label>
       <label>${esc(t('Password'))}<input name="password" type="password" required autocomplete="current-password" /></label>
@@ -388,7 +403,7 @@ routes.login = (_, query) => {
       </div></div>` : ''}
     ${FIREBASE_MODE ? `<p class="small center"><a href="#" id="forgot">${esc(t('Forgot your password?'))}</a></p>` : ''}
     <p class="small muted center">${esc(t('New here?'))} <a href="#/signup?next=${encodeURIComponent(next)}">${esc(t('Create an account'))}</a></p>`);
-  bindLangSwitch();
+  bindLangSwitch(); bindGoogle(next);
   const signIn = async (email, password, btn) => withBusy(btn, async () => {
     try {
       await api('/auth/login', { method: 'POST', body: { email, password } });
@@ -421,12 +436,14 @@ routes.signup = (_, query) => {
   app.innerHTML = authLayout(`
     <h2>${esc(t('Create your account'))}</h2>
     <p class="muted">${esc(t('Join to register for events and become a member of a hub.'))}</p>
+    ${FIREBASE_MODE ? `<button type="button" class="btn google block" id="googleBtn">${GOOGLE_LOGO}${esc(t('Continue with Google'))}</button>
+      <div class="divider"><span>${esc(t('or'))}</span></div>` : ''}
     <form class="form" id="authForm" novalidate>
       <label>${esc(t('Full name'))}<input name="name" required autocomplete="name" /></label>
       <label>${esc(t('Email'))}<input name="email" type="email" required autocomplete="email" /></label>
       <div class="two">
         <label>${esc(t('Country'))}${countrySelect('country', '')}</label>
-        <label><span>${esc(t('Phone'))} <span class=\"opt\">${esc(t('optional'))}</span></span><input name="phone" type="tel" autocomplete="tel" /></label>
+        <label><span>${esc(t('Phone'))} <span class="opt">${esc(t('optional'))}</span></span><input name="phone" type="tel" autocomplete="tel" /></label>
       </div>
       <label>${esc(t('Password'))}<input name="password" type="password" required minlength="8" autocomplete="new-password" />
         <span class="hint">${esc(t('At least 8 characters.'))}</span></label>
@@ -434,7 +451,7 @@ routes.signup = (_, query) => {
       <button class="btn block">${esc(t('Create account'))}</button>
     </form>
     <p class="small muted center">${esc(t('Already have an account?'))} <a href="#/login?next=${encodeURIComponent(next)}">${esc(t('Sign in'))}</a></p>`);
-  bindLangSwitch();
+  bindLangSwitch(); bindGoogle(next);
   $('#authForm').onsubmit = e => {
     e.preventDefault();
     const f = formData(e.target);
@@ -870,29 +887,30 @@ routes.profile = async () => {
       $('#rmAvatar')?.addEventListener('click', async () => { await api('/me', { method: 'PUT', body: { avatar: '' } }); await loadMe(); renderShell(); router({ quiet: true, tab: 'edit' }); });
     }
     if (tab === 'security') {
+      const googleOnly = FIREBASE_MODE && !(u.providers || []).includes('password');
       body.innerHTML = `${FIREBASE_MODE ? `<div class="card verify-card"><h3>${esc(t('Email'))}</h3>
           <p class="row">${esc(u.email)} ${u.email_verified ? pill(t('Verified'), 'ok', 'check') : pill(t('Not verified'), 'grey', 'clock')}</p>
           ${u.email_verified ? '' : `<p class="muted small">${esc(t('Open the link we emailed you, then sign in again.'))}</p>
           <div class="row end"><button type="button" class="btn outline sm" id="resendVerify">${ic('mail')}${esc(t('Resend verification email'))}</button></div>`}</div>` : ''}
-        <form class="card form" id="pwf"><h3>${esc(t('Change password'))}</h3>
+        ${googleOnly ? `<div class="card"><h3>${esc(t('Sign-in method'))}</h3><p class="row">${GOOGLE_LOGO}${esc(t('You sign in with your Google account.'))}</p></div>` : `<form class="card form" id="pwf"><h3>${esc(t('Change password'))}</h3>
         <label>${esc(t('Current password'))}<input name="current" type="password" required autocomplete="current-password" /></label>
         <label>${esc(t('New password'))}<input name="next" type="password" required minlength="8" autocomplete="new-password" /><span class="hint">${esc(t('At least 8 characters.'))}</span></label>
-        <div class="error" id="pwErr"></div><div class="row end"><button class="btn">${esc(t('Update password'))}</button></div></form>
+        <div class="error" id="pwErr"></div><div class="row end"><button class="btn">${esc(t('Update password'))}</button></div></form>`}
         <div class="card danger-zone"><h3>${esc(t('Delete account'))}</h3><p class="muted">${esc(t('This permanently deletes your account, memberships and registrations.'))}</p>
           <div class="row end"><button class="btn danger" id="delMe">${ic('trash')}${esc(t('Delete my account'))}</button></div></div>`;
       $('#resendVerify')?.addEventListener('click', ev => withBusy(ev.currentTarget, async () => {
         try { await api('/auth/verify', { method: 'POST' }); toast(t('Verification email sent.'), 'info'); }
         catch (err) { toast(err.message, 'error'); }
       }));
-      $('#pwf').onsubmit = ev => { ev.preventDefault(); withBusy(ev.submitter, async () => {
+      if ($('#pwf')) $('#pwf').onsubmit = ev => { ev.preventDefault(); withBusy(ev.submitter, async () => {
         try { await api('/me/password', { method: 'PUT', body: formData(ev.target) }); ev.target.reset(); toast(t('Password updated')); }
         catch (err) { $('#pwErr').textContent = err.message; Sound.play('error'); }
       }); };
-      $('#delMe').onclick = () => modal(t('Delete account'), `<form class="form" id="dmf"><p class="muted">${esc(t('Enter your password to confirm. This cannot be undone.'))}</p>
-        <label>${esc(t('Password'))}<input name="password" type="password" required /></label><div class="error" id="dmErr"></div>
+      $('#delMe').onclick = () => modal(t('Delete account'), `<form class="form" id="dmf"><p class="muted">${esc(googleOnly ? t('Confirm with your Google account. This cannot be undone.') : t('Enter your password to confirm. This cannot be undone.'))}</p>
+        ${googleOnly ? '' : `<label>${esc(t('Password'))}<input name="password" type="password" required /></label>`}<div class="error" id="dmErr"></div>
         <button class="btn danger-solid">${esc(t('Delete my account'))}</button></form>`, (box, close) => {
         $('#dmf', box).onsubmit = async ev => { ev.preventDefault();
-          try { await api('/me', { method: 'DELETE', body: formData(ev.target) }); close(); ME = { user: null }; renderShell(); location.hash = '#/login'; toast(t('Your account was deleted.'), 'info'); }
+          try { await api('/me', { method: 'DELETE', body: googleOnly ? { google: true } : formData(ev.target) }); close(); ME = { user: null }; renderShell(); location.hash = '#/login'; toast(t('Your account was deleted.'), 'info'); }
           catch (err) { $('#dmErr', box).textContent = err.message; Sound.play('error'); } };
       });
     }
@@ -1163,15 +1181,15 @@ function eventForm(hubId, ev) {
     <label>${esc(t('Title'))}<input name="title" required value="${esc(ev.title)}" /></label>
     <div class="two">
       <label>${esc(t('Starts'))}<input name="starts_at" type="datetime-local" required value="${ev.starts_at ? toLocalInput(ev.starts_at) : ''}" /></label>
-      <label><span>${esc(t('Ends'))} <span class=\"opt\">${esc(t('optional'))}</span></span><input name="ends_at" type="datetime-local" value="${ev.ends_at ? toLocalInput(ev.ends_at) : ''}" /></label>
+      <label><span>${esc(t('Ends'))} <span class="opt">${esc(t('optional'))}</span></span><input name="ends_at" type="datetime-local" value="${ev.ends_at ? toLocalInput(ev.ends_at) : ''}" /></label>
     </div>
     <div class="two">
       <label>${esc(t('Category'))}<select name="category"><option value="">—</option>${CATEGORIES.map(c => `<option value="${c}" ${ev.category === c ? 'selected' : ''}>${esc(t(c))}</option>`).join('')}
         ${ev.category && !CATEGORIES.includes(ev.category) ? `<option selected>${esc(ev.category)}</option>` : ''}</select></label>
-      <label><span>${esc(t('Capacity'))} <span class=\"opt\">${esc(t('optional'))}</span></span><input name="capacity" type="number" min="1" value="${ev.capacity ?? ''}" /></label>
+      <label><span>${esc(t('Capacity'))} <span class="opt">${esc(t('optional'))}</span></span><input name="capacity" type="number" min="1" value="${ev.capacity ?? ''}" /></label>
     </div>
     <label>${esc(t('Location'))}<input name="location" value="${esc(ev.location)}" placeholder="${esc(t('Venue name and address'))}" /></label>
-    <label><span>${esc(t('Link to attend'))} <span class=\"opt\">${esc(t('optional'))}</span></span><input name="attend_link" type="url" value="${esc(ev.attend_link)}" placeholder="https://" />
+    <label><span>${esc(t('Link to attend'))} <span class="opt">${esc(t('optional'))}</span></span><input name="attend_link" type="url" value="${esc(ev.attend_link)}" placeholder="https://" />
       <span class="hint">${esc(t('Zoom, Google Meet or a registration form. Shown to people after they register.'))}</span></label>
     <label>${esc(t('Description'))}<textarea name="description" rows="5">${esc(ev.description)}</textarea></label>
     <label class="check"><input type="checkbox" name="members_only" ${ev.members_only ? 'checked' : ''} /> ${esc(t('Only hub members can register'))}</label>
