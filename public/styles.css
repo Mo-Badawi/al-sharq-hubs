@@ -106,6 +106,9 @@ img { max-width: 100%; }
 .topbar { background: var(--header); color: #fff; position: sticky; top: 0; z-index: 30; box-shadow: 0 1px 0 rgba(0,0,0,.08); }
 .topbar-inner { max-width: 1160px; margin: 0 auto; padding: 10px 20px; display: flex; align-items: center; gap: 18px; min-height: 64px; }
 .brand { display: flex; align-items: center; gap: 12px; color: #fff; }
+.back-btn { flex: none; margin-inline-end: -6px; }
+.back-btn .ic { width: 22px; height: 22px; }
+@media (max-width: 420px) { .has-back .brand-text { display: none; } .has-back { gap: 12px; } }
 .brand:hover { text-decoration: none; }
 .brand img { height: 40px; width: auto; }
 .brand-text { font-weight: 500; font-size: .74rem; letter-spacing: .22em; text-transform: uppercase; border: 1px solid rgba(255,255,255,.5); border-radius: 999px; padding: 3px 10px 3px 12px; }

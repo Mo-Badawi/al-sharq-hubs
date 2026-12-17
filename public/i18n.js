@@ -25,6 +25,7 @@
     ["e.g. ديوان القاهرة", "مثال: ديوان القاهرة", "örn. ديوان القاهرة"],
     ["Shown when the app is in Arabic.", "يظهر عندما يكون التطبيق بالعربية.", "Uygulama Arapça olduğunda gösterilir."],
     ["Shown when the app is in Arabic. Leave it empty to use: {name}", "يظهر عندما يكون التطبيق بالعربية. اتركه فارغًا لاستخدام: {name}", "Uygulama Arapça olduğunda gösterilir. Boş bırakırsanız şu kullanılır: {name}"],
+    ["Back", "رجوع", "Geri"],
     ["Main", "القائمة الرئيسية", "Ana menü"],
     ["Settings", "الإعدادات", "Ayarlar"],
     ["Account menu", "قائمة الحساب", "Hesap menüsü"],

@@ -467,13 +467,35 @@ function initForm(hubId, ini) {
 // =====================================================================
 // Shell: header, navigation, demo bar
 // =====================================================================
+// ---------- Back button ----------
+// Each history entry made inside the app gets a number, so the back button knows whether the previous
+// page is ours. Opened straight from a link, it goes up a level instead (an event to its hub, else home).
+const NAV = { idx: null, replacing: false, up: null };
+function replaceHash(h) { NAV.replacing = true; location.replace(h); }
+function trackHistory() {
+  let idx = history.state?.idx;
+  if (idx == null) {
+    idx = NAV.idx == null ? 0 : NAV.replacing ? NAV.idx : NAV.idx + 1;
+    try { history.replaceState({ ...(history.state || {}), idx }, ''); } catch { /* ignore */ }
+  }
+  NAV.idx = idx; NAV.replacing = false;
+}
+const NO_BACK = ['', 'login', 'signup', 'welcome'];
+function goBack() {
+  Sound.play('nav');
+  if (NAV.idx > 0) history.back();
+  else replaceHash(NAV.up || '#/');
+}
+
 function renderShell() {
   const r = currentRoute().name;
   const signedIn = !!ME.user && !!ME.user.country; // an account with no country only sees the welcome step
   const links = signedIn ? [['', 'Hubs', 'grid'], ['events', 'Events', 'calendar'], ['leaderboard', 'Leaderboard', 'trophy']] : [];
   if (signedIn && isAdmin()) links.push(['admin', 'Admin', 'shield']);
   const active = h => (r === h || (h === '' && r === 'hub') || (h === 'events' && r === 'event')) ? 'active' : '';
-  $('#header').innerHTML = `<div class="topbar-inner">
+  const showBack = !!ME.user && !NO_BACK.includes(r);
+  $('#header').innerHTML = `<div class="topbar-inner ${showBack ? 'has-back' : ''}">
+    ${showBack ? `<button type="button" class="icon-btn light back-btn" id="backBtn" aria-label="${esc(t('Back'))}" title="${esc(t('Back'))}">${ic('back', 'flip')}</button>` : ''}
     <a href="#/" class="brand" aria-label="${esc(t('Al Sharq Hubs home'))}">
       <img src="img/logo-youth-white.png" alt="Al Sharq Youth" /><span class="brand-text">${esc(t('Hubs'))}</span></a>
     <nav class="nav" aria-label="${esc(t('Main'))}">${links.map(([h, l, i]) => `<a href="#/${h}" class="${active(h)}">${ic(i)}<span>${esc(t(l))}</span></a>`).join('')}</nav>
@@ -493,6 +515,7 @@ function renderShell() {
   $('#tabbar').hidden = !signedIn;
   document.body.classList.toggle('signed-out', !signedIn);
 
+  $('#backBtn')?.addEventListener('click', goBack);
   const btn = $('#userMenuBtn'), menu = $('#userMenu');
   if (btn) {
     btn.onclick = e => { e.stopPropagation(); const open = menu.hidden; menu.hidden = !open; btn.setAttribute('aria-expanded', open); Sound.play(open ? 'open' : 'close'); };
@@ -624,8 +647,8 @@ function needCountry(form, errSel = '#authErr') {
 // One-time step for accounts that have no country yet (for example a first Google sign-in).
 routes.welcome = async (_, query) => {
   const next = query.get('next') || '#/';
-  if (!ME.user) { location.replace('#/login'); return; }
-  if (ME.user.country) { location.replace(next); return; }
+  if (!ME.user) { replaceHash('#/login'); return; }
+  if (ME.user.country) { replaceHash(next); return; }
   app.innerHTML = authLayout(`
     <h2>${esc(t('Welcome, {name}!', { name: (ME.user.name || '').split(' ')[0] }))}</h2>
     <p class="muted">${esc(t('One last step: tell us which country you are from.'))}</p>
@@ -645,7 +668,7 @@ routes.welcome = async (_, query) => {
     withBusy(e.submitter, async () => {
       try {
         await api('/me', { method: 'PUT', body: { country: f.country, ...(f.phone ? { phone: f.phone } : {}) } });
-        await loadMe(); toast(t('Profile saved')); location.replace(next);
+        await loadMe(); toast(t('Profile saved')); replaceHash(next);
       } catch (err) { $('#authErr').textContent = err.message; Sound.play('error'); }
     });
   };
@@ -808,8 +831,8 @@ routes[''] = async (_, query) => {
     location.hash = '#/' + (p.toString() ? '?' + p : '');
   };
 };
-routes.country = name => { location.replace('#/?country=' + name); };
-routes.hubs = (_, query) => { location.replace('#/' + (query.toString() ? '?' + query : '')); };
+routes.country = name => { replaceHash('#/?country=' + name); };
+routes.hubs = (_, query) => { replaceHash('#/' + (query.toString() ? '?' + query : '')); };
 
 // ---------- hub ----------
 routes.hub = async id => {
@@ -997,6 +1020,7 @@ routes.events = async (_, query) => {
 
 routes.event = async id => {
   const { event: e, registered, canManage, attendees, coordinator } = await api('/events/' + id);
+  NAV.up = '#/hub/' + e.hub_id;
   const past = isPast(e.starts_at), full = e.capacity && e.registered_count >= e.capacity;
   const spots = e.capacity ? Math.max(0, e.capacity - e.registered_count) : null;
   const action = past ? `<button class="btn block" disabled>${esc(t('This event has ended'))}</button>`
@@ -1122,6 +1146,7 @@ routes.leaderboard = async () => {
 // ---------- initiative ----------
 routes.initiative = async id => {
   const { initiative: i, hub, canManage, events, siblings } = await api('/initiatives/' + id);
+  NAV.up = '#/hub/' + hub.id;
   const isLead = leadsIt(i), canEdit = canManage || isLead, leadsList = i.leads || [];
   const upcoming = events.filter(e => !isPast(e.starts_at)).reverse(), past = events.filter(e => isPast(e.starts_at));
   app.innerHTML = `
@@ -1602,13 +1627,15 @@ async function router(opts = {}) {
   if (opts instanceof Event) opts = {};
   const { name, param, query, key } = currentRoute();
   if (!ME.user && !PUBLIC_ROUTES.includes(name)) {
-    location.replace('#/login' + (name ? '?next=' + encodeURIComponent(location.hash) : '')); return;
+    replaceHash('#/login' + (name ? '?next=' + encodeURIComponent(location.hash) : '')); return;
   }
-  if (ME.user && (name === 'login' || name === 'signup')) { location.replace(query.get('next') || '#/'); return; }
+  if (ME.user && (name === 'login' || name === 'signup')) { replaceHash(query.get('next') || '#/'); return; }
   if (ME.user && !ME.user.country && name !== 'welcome' && name !== 'settings') {
-    location.replace('#/welcome' + (name ? '?next=' + encodeURIComponent(location.hash) : '')); return;
+    replaceHash('#/welcome' + (name ? '?next=' + encodeURIComponent(location.hash) : '')); return;
   }
+  trackHistory();
   const isNewPage = key !== router.last;
+  if (isNewPage) NAV.up = null;
   router.last = key;
   router.tab = opts.tab || null;
   renderShell();
