@@ -154,6 +154,25 @@
     if (!profileCache.has(uid)) profileCache.set(uid, F.getDoc(d('profiles/' + uid)).then(snapData).catch(() => null));
     return profileCache.get(uid);
   }
+  // Name-and-email directory for finding people (coordinators cannot read full account records).
+  let dirCache = null, dirAt = 0;
+  async function directory(force = false) {
+    if (force || !dirCache || Date.now() - dirAt > 60000) {
+      const s = await F.getDocs(col('directory'));
+      dirCache = s.docs.map(x => ({ id: x.id, name: x.data().name, email: x.data().email })); dirAt = Date.now();
+    }
+    return dirCache;
+  }
+  const dirEntry = u => ({ name: u.name, email: u.email });
+  // Admins fill in directory entries missing for accounts created before the directory existed.
+  async function backfillDirectory(users) {
+    const have = new Set((await directory(true)).map(x => x.id));
+    const missing = users.filter(x => !have.has(x.id));
+    if (!missing.length) return;
+    const B = batcher();
+    missing.forEach(x => { B.group(1); B.set(d('directory/' + x.id), dirEntry(x)); });
+    await B.commit().catch(() => {}); dirCache = null;
+  }
   async function allUsers(force = false) {
     if (force || !usersCache || Date.now() - usersAt > 60000) {
       const s = await F.getDocs(col('users'));
@@ -312,6 +331,7 @@
       await F.setDoc(d('users/' + cred.user.uid), { name, email: cred.user.email, phone: str(b.phone, 40), country, city: null, bio: null,
         role: 'user', settings: cleanSettings(b.settings), created_at: sqlNow(), updated_at: sqlNow() });
       await F.setDoc(d('profiles/' + cred.user.uid), { name, avatar: null, country });
+      await F.setDoc(d('directory/' + cred.user.uid), { name, email: cred.user.email });
       F.sendEmailVerification(cred.user).catch(() => {});
       meCache = null;
       return { ok: true };
@@ -335,6 +355,7 @@
         await F.setDoc(d('users/' + cred.user.uid), { name, email: cred.user.email, phone: null, country: null, city: null, bio: null,
           role: 'user', settings: cleanSettings(b.settings), created_at: sqlNow(), updated_at: sqlNow() });
         await F.setDoc(d('profiles/' + cred.user.uid), { name, avatar: null, country: null });
+        await F.setDoc(d('directory/' + cred.user.uid), { name, email: cred.user.email });
         return { ok: true, created: true };
       }
       return { ok: true };
@@ -364,6 +385,7 @@
         await F.setDoc(d('users/' + currentUser.uid), { name, email: currentUser.email, phone: null, country: null, city: null, bio: null,
           role: 'user', settings: null, created_at: sqlNow(), updated_at: sqlNow() });
         await F.setDoc(d('profiles/' + currentUser.uid), { name, avatar: null, country: null });
+        await F.setDoc(d('directory/' + currentUser.uid), { name, email: currentUser.email });
         meCache = null; u = await me();
       }
       if (u.disabled) { await F.signOut(auth); currentUser = null; resetCaches(); fail(403, 'This account has been removed. Contact an admin if you think this is a mistake.'); }
@@ -375,6 +397,9 @@
           await F.updateDoc(d('users/' + u.id), { role: 'super_admin' });
           meCache = null; u = await me();
         }
+      }
+      if (!localStorage.getItem('alsharq-dir-' + u.id)) {
+        await F.setDoc(d('directory/' + u.id), dirEntry({ ...u, email: currentUser.email })).then(() => localStorage.setItem('alsharq-dir-' + u.id, '1')).catch(() => {});
       }
       await live();
       const [prof, mem, regs] = await Promise.all([
@@ -407,6 +432,7 @@
       const next = { ...u, ...upd };
       if (b.avatar !== undefined || upd.name || upd.country !== undefined) {
         await F.setDoc(d('profiles/' + u.id), { name: next.name, avatar, country: next.country || null });
+        if (upd.name) await F.setDoc(d('directory/' + u.id), dirEntry(next));
         profileCache.delete(u.id);
       }
       // keep the contact card on hubs this person coordinates up to date
@@ -438,7 +464,7 @@
       await live();
       const B = batcher();
       await queueUserCleanup(B, u.id);
-      B.group(2); B.delete(d('profiles/' + u.id)); B.delete(d('users/' + u.id));
+      B.group(3); B.delete(d('profiles/' + u.id)); B.delete(d('directory/' + u.id)); B.delete(d('users/' + u.id));
       await B.commit();
       await F.deleteUser(currentUser);
       currentUser = null; resetCaches();
@@ -448,8 +474,8 @@
       if (!isStaff(u)) fail(403, 'Not allowed.');
       const s = String(q.get('q') || '').trim().toLowerCase();
       if (s.length < 2) return [];
-      return (await allUsers()).filter(x => x.name.toLowerCase().includes(s) || String(x.email).toLowerCase().includes(s))
-        .sort((a, b) => a.name.localeCompare(b.name)).slice(0, 8).map(x => card(x));
+      return (await directory()).filter(x => String(x.name).toLowerCase().includes(s) || String(x.email).toLowerCase().includes(s))
+        .sort((a, b) => a.name.localeCompare(b.name)).slice(0, 8).map(x => ({ id: x.id, name: x.name, email: x.email, avatar_url: null }));
     }],
 
     ['GET', R('/stats'), async () => {
@@ -599,7 +625,7 @@
     ['POST', R('/hubs/:id/members'), async (q, b, [hubId], u) => {
       await live(); hubs.get(hubId) || fail(404, 'Hub not found.');
       if (!canManage(u, hubId)) fail(403, 'Not allowed.');
-      const ts = await F.getDoc(d('users/' + String(b.user_id || '_')));
+      const ts = await F.getDoc(d((isAdmin(u) ? 'users/' : 'directory/') + String(b.user_id || '_')));
       if (!ts.exists() || ts.data().disabled) fail(404, 'This person needs to create an account first.');
       const t = { id: ts.id, ...ts.data() }, ref = d(`hubs/${hubId}/members/${t.id}`), cur = await F.getDoc(ref);
       if (cur.exists() && cur.data().status === 'approved') return { ok: true };
@@ -632,7 +658,7 @@
       const scores = Object.fromEntries(hubScores().map(s => [s.id, s])), evs = [...events.values()];
       const [pending, users, regs] = await Promise.all([
         pendingRequests(),
-        allUsers(true),
+        allUsers(true).then(async list => { await backfillDirectory(list).catch(() => {}); return list; }),
         F.getCountFromServer(F.collectionGroup(db, 'registrations')).then(r => r.data().count)
           .catch(() => [...events.values()].reduce((n, e) => n + (e.registered_count || 0), 0)),
       ]);
@@ -714,7 +740,7 @@
           B.update(d('hubs/' + h.id), { co_ids: h.co_ids.filter(x => x !== id), co: (h.co || []).filter(c => c.id !== id) });
         }
       }
-      B.group(2); B.delete(d('profiles/' + id));
+      B.group(3); B.delete(d('profiles/' + id)); B.delete(d('directory/' + id));
       B.update(d('users/' + id), { disabled: true, role: 'user' });
       await B.commit(); usersCache = null;
       return { ok: true };

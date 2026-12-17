@@ -244,12 +244,13 @@ app.get('/api/users/:id/avatar', requireAuth, (req, res) => {
 });
 
 // Find registered people to add to a hub (admins and coordinators only).
+// Search results show only name and email: phone numbers stay private to admins.
 app.get('/api/users/search', requireAuth, (req, res) => {
   if (!isAdmin(req.user) && !one(`SELECT h.id FROM hubs h WHERE ${LEADS_SQL}`, req.user.id, req.user.id)) fail(403, 'Not allowed.');
   const q = String(req.query.q || '').trim();
   if (q.length < 2) return res.json([]);
   const like = '%' + q.replace(/[\\%_]/g, m => '\\' + m) + '%';
-  res.json(all(`SELECT u.id,u.name,u.email,u.country, ${AVATAR_URL} AS avatar_url FROM users u
+  res.json(all(`SELECT u.id,u.name,u.email FROM users u
     WHERE u.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\' ORDER BY u.name LIMIT 8`, like, like));
 });
 

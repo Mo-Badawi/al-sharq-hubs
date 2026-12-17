@@ -63,8 +63,9 @@ service cloud.firestore {
         && (d.get('settings', null) == null || d.settings is map);
     }
 
+    // Full account records (phone, country, bio, role) are private to the person and admins.
     match /users/{u} {
-      allow read: if (signedIn() && me() == u) || isStaff();
+      allow read: if (signedIn() && me() == u) || isAdmin();
 
       allow create: if signedIn() && me() == u
         && request.resource.data.email == request.auth.token.email
@@ -88,6 +89,18 @@ service cloud.firestore {
         || (isAdmin() && changedOnly(['role']) && resource.data.role == 'user' && request.resource.data.role == 'coordinator');
 
       allow delete: if signedIn() && me() == u;
+    }
+
+    // Name and email only, so coordinators can find people to add to their hub.
+    match /directory/{u} {
+      allow read: if isStaff();
+      allow create, update: if (signedIn() && me() == u
+          && request.resource.data.keys().hasOnly(['name', 'email'])
+          && req(request.resource.data.name, 100)
+          && request.resource.data.email == request.auth.token.email)
+        || (isAdmin() && request.resource.data.keys().hasOnly(['name', 'email'])
+          && req(request.resource.data.name, 100) && str(request.resource.data.email, 200));
+      allow delete: if (signedIn() && me() == u) || isSuper();
     }
 
     match /profiles/{u} {

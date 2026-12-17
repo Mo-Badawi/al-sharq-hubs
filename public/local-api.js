@@ -223,7 +223,7 @@
       const s = String(q.get('q') || '').trim().toLowerCase();
       if (s.length < 2) return [];
       return db.users.filter(x => x.name.toLowerCase().includes(s) || x.email.includes(s))
-        .sort((a, b) => a.name.localeCompare(b.name)).slice(0, 8).map(card);
+        .sort((a, b) => a.name.localeCompare(b.name)).slice(0, 8).map(x => ({ id: x.id, name: x.name, email: x.email }));
     }],
     ['GET', /^\/stats$/, () => ({ hubs: db.hubs.length, countries: new Set(db.hubs.map(h => h.country)).size,
       upcoming: db.events.filter(e => !isPast(e)).length, events: db.events.length })],
