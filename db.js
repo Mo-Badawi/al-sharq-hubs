@@ -67,6 +67,21 @@ CREATE TABLE IF NOT EXISTS events (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- initiatives: a hub's ongoing projects, each with its own links
+CREATE TABLE IF NOT EXISTS initiatives (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  hub_id INTEGER NOT NULL REFERENCES hubs(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  description TEXT,
+  instagram TEXT,
+  links TEXT,
+  logo TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- co-coordinators: people who manage a hub alongside its coordinator
 CREATE TABLE IF NOT EXISTS hub_co (
   hub_id INTEGER NOT NULL REFERENCES hubs(id) ON DELETE CASCADE,
@@ -95,6 +110,7 @@ function ensureColumns(table, cols) {
 ensureColumns('users', [['city', 'TEXT'], ['bio', 'TEXT'], ['avatar', 'TEXT'], ['settings', 'TEXT'], ['updated_at', "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'"]]);
 ensureColumns('hubs', [['created_by', 'INTEGER'], ['lead_tags', 'TEXT']]);
 ensureColumns('memberships', [['tags', 'TEXT']]);
+ensureColumns('events', [['initiative_id', 'INTEGER REFERENCES initiatives(id) ON DELETE SET NULL']]);
 ensureColumns('events', [['attend_link', 'TEXT'], ['poster', 'TEXT'], ['ends_at', 'TEXT'], ['updated_at', "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'"]]);
 
 function hashPassword(pw) {

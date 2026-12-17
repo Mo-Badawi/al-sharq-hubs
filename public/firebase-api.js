@@ -111,22 +111,23 @@
   }
 
   // ---------- live collections (hubs and events are small, shared by most screens) ----------
-  let hubs = null, events = null, liveReady = null, unsub = [];
+  let hubs = null, events = null, inits = null, liveReady = null, unsub = [];
   let meCache = null, usersCache = null, usersAt = 0;
   const profileCache = new Map(), thumbCache = new Map();
   function resetCaches() {
-    unsub.forEach(f => f()); unsub = []; hubs = events = liveReady = null;
+    unsub.forEach(f => f()); unsub = []; hubs = events = inits = liveReady = null;
     meCache = usersCache = null; profileCache.clear();
   }
   function live() {
     if (liveReady) return liveReady;
     liveReady = new Promise((resolve, reject) => {
       let got = 0;
-      const done = () => { if (++got === 2) resolve(); };
+      const done = () => { if (++got === 3) resolve(); };
       const onErr = err => { liveReady = null; unsub.forEach(f => f()); unsub = []; reject(err); };
-      let h1 = false, e1 = false;
+      let h1 = false, e1 = false, i1 = false;
       unsub.push(F.onSnapshot(col('hubs'), s => { hubs = new Map(s.docs.map(x => [x.id, { id: x.id, ...x.data() }])); if (!h1) { h1 = true; done(); } }, onErr));
       unsub.push(F.onSnapshot(col('events'), s => { events = new Map(s.docs.map(x => [x.id, { id: x.id, ...x.data() }])); if (!e1) { e1 = true; done(); } }, onErr));
+      unsub.push(F.onSnapshot(col('initiatives'), s => { inits = new Map(s.docs.map(x => [x.id, { id: x.id, ...x.data() }])); if (!i1) { i1 = true; done(); } }, onErr));
     });
     return liveReady;
   }
@@ -204,7 +205,9 @@
   const isPast = e => e.start_ms <= Date.now();
   function eventRow(e) {
     const h = hubs.get(e.hub_id) || {};
+    const ini = e.initiative_id ? inits?.get(e.initiative_id) : null;
     return { ...e, poster_url: thumbCache.get(e.id) || null, hub_name: h.name || '', country: h.country || '', city: h.city || null,
+      initiative_id: ini ? ini.id : null, initiative_name: ini ? ini.name : null,
       registered_count: e.registered_count || 0, members_only: e.members_only ? 1 : 0 };
   }
   async function withThumbs(list) {
@@ -230,6 +233,43 @@
       starts_at: toSql(starts), ends_at: ends ? toSql(ends) : null, start_ms: new Date(starts).getTime(),
       capacity, members_only: !!b.members_only };
   }
+  // An event may belong to one of its hub's initiatives.
+  function eventInitiative(b, hubId) {
+    const id = b.initiative_id ? String(b.initiative_id) : null;
+    if (!id) return null;
+    const ini = inits.get(id);
+    if (!ini || ini.hub_id !== hubId) fail(400, 'Pick an initiative from this hub.');
+    return id;
+  }
+  // ---------- initiatives ----------
+  const LINK_KEYS = ['website', 'youtube', 'tiktok', 'x', 'facebook', 'linkedin', 'whatsapp', 'telegram'];
+  const LOGO_MAX = 58000;
+  function initLinks(raw) {
+    const out = {};
+    for (const k of LINK_KEYS) {
+      let v = str(raw?.[k], 500);
+      if (!v) continue;
+      if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
+      out[k] = safeLink(v);
+    }
+    return out;
+  }
+  async function initFields(b, cur = {}) {
+    const name = str(b.name, 100);
+    if (!name) fail(400, 'Initiative name is required.');
+    let logo = cur.logo || null;
+    if (b.logo !== undefined) { logo = imageData(b.logo); if (logo && logo.length > LOGO_MAX) logo = await fitImage(logo, LOGO_MAX, 320); }
+    return { name, description: str(b.description, 3000), instagram: str(b.instagram, 100)?.replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/\/$/, '') || null,
+      links: initLinks(b.links), logo, order: Number.isInteger(cur.order) ? cur.order : 0 };
+  }
+  function initRow(i) {
+    const evs = [...events.values()].filter(e => e.initiative_id === i.id);
+    return { id: i.id, hub_id: i.hub_id, name: i.name, description: i.description || null, instagram: i.instagram || null,
+      links: i.links || {}, logo_url: i.logo || null, events_count: evs.length, upcoming: evs.filter(e => !isPast(e)).length,
+      past_events: evs.filter(isPast).length, created_at: i.created_at };
+  }
+  const hubInits = hubId => [...inits.values()].filter(i => i.hub_id === hubId).map(initRow)
+    .sort((a, b) => (inits.get(a.id).order || 0) - (inits.get(b.id).order || 0) || a.name.localeCompare(b.name));
   async function posterParts(raw) {
     const data = imageData(raw);
     if (!data) return null;
@@ -507,7 +547,8 @@
         .map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city, description: h.description, instagram: h.instagram,
           coordinator_name: h.coordinator?.name || null, score: scores[h.id].score, rank: scores[h.id].rank,
           events_count: scores[h.id].events_count, members_count: h.members_count || 0,
-          upcoming: evs.filter(e => e.hub_id === h.id && !isPast(e)).length }));
+          upcoming: evs.filter(e => e.hub_id === h.id && !isPast(e)).length,
+          initiatives: [...inits.values()].filter(i => i.hub_id === h.id).length }));
     }],
     ['GET', R('/hubs/:id'), async (q, b, [id], u) => {
       await live();
@@ -526,7 +567,7 @@
       return { hub: { ...h }, coordinator: h.coordinator ? { ...h.coordinator, avatar_url: coordProf?.avatar || null, tags: leadTags[h.coordinator.id] || [] } : null,
         coCoordinators: (h.co || []).map((c, i) => ({ ...c, avatar_url: coProfs[i]?.avatar || null, tags: leadTags[c.id] || [] })), score, canManage: manage,
         myTags: [...(mine?.tags || []), ...(leadTags[u.id] || [])], hubTags,
-        events: evs, myMembership: mine?.status || null,
+        events: evs, myMembership: mine?.status || null, initiatives: hubInits(id),
         members: members ? members.map(m => ({ ...card(m), status: m.status, created_at: m.created_at, tags: m.tags || [] }))
           .sort((a, b) => b.status.localeCompare(a.status) || a.name.localeCompare(b.name)) : undefined,
         membersCount: h.members_count || 0 };
@@ -537,6 +578,7 @@
       let list = [...events.values()].map(eventRow);
       if (q.get('country')) list = list.filter(e => e.country === q.get('country'));
       if (q.get('hub')) list = list.filter(e => e.hub_id === q.get('hub'));
+      if (q.get('initiative')) list = list.filter(e => e.initiative_id === q.get('initiative'));
       if (when !== 'all') list = list.filter(e => (when === 'past') === isPast(e));
       return withThumbs(list.sort((a, b) => (when === 'past' ? -1 : 1) * a.starts_at.localeCompare(b.starts_at)).slice(0, 200));
     }],
@@ -604,7 +646,7 @@
     ['POST', R('/hubs/:id/events'), async (q, b, [hubId], u) => {
       await live(); hubs.get(hubId) || fail(404, 'Hub not found.');
       if (!canManage(u, hubId)) fail(403, 'Only this hub’s coordinator or an admin can add events.');
-      const f = eventFields(b), link = safeLink(b.attend_link), poster = await posterParts(b.poster);
+      const f = { ...eventFields(b), initiative_id: eventInitiative(b, hubId) }, link = safeLink(b.attend_link), poster = await posterParts(b.poster);
       const ref = F.doc(col('events'));
       const B = F.writeBatch(db);
       B.set(ref, { hub_id: hubId, ...f, has_attend_link: !!link, has_poster: !!poster, registered_count: 0, created_by: u.id, created_at: sqlNow(), updated_at: sqlNow() });
@@ -617,7 +659,7 @@
       await live();
       const e = events.get(id) || fail(404, 'Event not found.');
       if (!canManage(u, e.hub_id)) fail(403, 'Not allowed.');
-      const f = eventFields(b), link = safeLink(b.attend_link);
+      const f = { ...eventFields(b), initiative_id: eventInitiative(b, e.hub_id) }, link = safeLink(b.attend_link);
       const B = F.writeBatch(db), upd = { ...f, has_attend_link: !!link, updated_at: sqlNow() };
       if (link) B.set(d(`events/${id}/private/link`), { hub_id: e.hub_id, attend_link: link }); else if (e.has_attend_link) B.delete(d(`events/${id}/private/link`));
       if (b.poster !== undefined) {
@@ -735,6 +777,44 @@
       return { ok: true };
     }],
     // Coordinators edit their own hub's details (not its name, country or team).
+    ['GET', R('/hubs/:id/initiatives'), async (q, b, [id]) => { await live(); return hubInits(id); }],
+    ['GET', R('/initiatives/:id'), async (q, b, [id], u) => {
+      await live();
+      const i = inits.get(id) || fail(404, 'Initiative not found.'), h = hubs.get(i.hub_id) || {};
+      const evs = await withThumbs([...events.values()].filter(e => e.initiative_id === id).map(eventRow)
+        .sort((a, b) => b.starts_at.localeCompare(a.starts_at)));
+      return { initiative: initRow(i), hub: { id: h.id, name: h.name, country: h.country, city: h.city || null },
+        canManage: canManage(u, i.hub_id), events: evs, siblings: hubInits(i.hub_id).filter(x => x.id !== id) };
+    }],
+    ['POST', R('/hubs/:id/initiatives'), async (q, b, [hubId], u) => {
+      await live(); hubs.get(hubId) || fail(404, 'Hub not found.');
+      if (!canManage(u, hubId)) fail(403, 'Not allowed.');
+      if ([...inits.values()].filter(i => i.hub_id === hubId).length >= 30) fail(400, 'A hub can have up to 30 initiatives.');
+      const f = await initFields(b);
+      f.order = Math.max(0, ...[...inits.values()].filter(i => i.hub_id === hubId).map(i => i.order || 0)) + 1;
+      const ref = F.doc(col('initiatives'));
+      await F.setDoc(ref, { hub_id: hubId, ...f, created_by: u.id, created_at: sqlNow(), updated_at: sqlNow() });
+      return { id: ref.id };
+    }],
+    ['PUT', R('/initiatives/:id'), async (q, b, [id], u) => {
+      await live();
+      const i = inits.get(id) || fail(404, 'Initiative not found.');
+      if (!canManage(u, i.hub_id)) fail(403, 'Not allowed.');
+      const f = await initFields(b, i);
+      await F.setDoc(d('initiatives/' + id), { hub_id: i.hub_id, ...f, created_by: i.created_by || null, created_at: i.created_at || sqlNow(), updated_at: sqlNow() });
+      return { ok: true };
+    }],
+    ['DELETE', R('/initiatives/:id'), async (q, b, [id], u) => {
+      await live();
+      const i = inits.get(id) || fail(404, 'Initiative not found.');
+      if (!canManage(u, i.hub_id)) fail(403, 'Not allowed.');
+      // its events stay, they just no longer belong to an initiative
+      const B = batcher();
+      [...events.values()].filter(e => e.initiative_id === id).forEach(e => { B.group(1); B.update(d('events/' + e.id), { initiative_id: null }); });
+      B.group(1); B.delete(d('initiatives/' + id));
+      await B.commit();
+      return { ok: true };
+    }],
     ['PUT', R('/hubs/:id'), async (q, b, [id], u) => {
       await live(); hubs.get(id) || fail(404, 'Hub not found.');
       if (!canManage(u, id)) fail(403, 'Not allowed.');
@@ -746,6 +826,7 @@
       const B = batcher();
       for (const e of [...events.values()].filter(x => x.hub_id === id)) await queueEventDelete(B, e.id);
       (await F.getDocs(col(`hubs/${id}/members`))).docs.forEach(m => { B.group(1); B.delete(m.ref); });
+      [...inits.values()].filter(i => i.hub_id === id).forEach(i => { B.group(1); B.delete(d('initiatives/' + i.id)); });
       B.group(1); B.delete(d('hubs/' + id));
       await B.commit();
       return { ok: true };

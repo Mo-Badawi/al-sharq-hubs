@@ -18,6 +18,10 @@ The link to attend an event is shown only to people who have registered for it, 
 
 Member lists are private. Only admins and that hub's coordinator can see them. Everyone else sees only the coordinator.
 
+**Initiatives:** each hub can run ongoing initiatives (for example *Pal History* or *Our Story*). An initiative has its own page with a logo, description, Instagram and other links (website, YouTube, TikTok, X, Facebook, LinkedIn, WhatsApp, Telegram), and lists its events. When creating an event, coordinators can pick which initiative it belongs to. The hub's coordinators and admins manage initiatives; everyone signed in can see them.
+
+**Roles inside a hub:** coordinators can give members (and themselves) one or more role tags, such as *Social media* or *Session mentor*, and filter the member list by role.
+
 **Activity score (leaderboard):** a hub gets **10 points for every event it has held**, plus **1 point for every person who attended** a past event. Upcoming events add points once they have happened, so nobody can climb the ranking by posting events that never take place. You can change both values at the top of `server.js`.
 
 ## Live app

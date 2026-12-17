@@ -62,12 +62,13 @@
     if (db) return db;
     try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
     if (!db || !db.users) { db = await seed(); save(); }
+    db.initiatives ||= [];
     return db;
   }
   const nextId = t => (db.seq[t] = (db.seq[t] || 0) + 1);
 
   async function seed() {
-    db = { seq: {}, users: [], hubs: [], memberships: [], events: [], registrations: [] };
+    db = { seq: {}, users: [], hubs: [], memberships: [], events: [], registrations: [], initiatives: [] };
     const pw = await hash('demo1234');
     const addUser = (name, email, country, role = 'user', ph = pw) => {
       const u = { id: nextId('users'), name, email, phone: '+000 0000 0000', country, city: null, bio: null, avatar: null, settings: null,
@@ -111,6 +112,15 @@
           created_by: coordId, created_at: sqlNow() });
         memberIds.slice(1, (e % memberIds.length) + 1).forEach(uid => db.registrations.push({ event_id: evId, user_id: uid, created_at: sqlNow() }));
       }
+      // a couple of example initiatives, each running some of the hub's events
+      [['Youth Policy Circle', 'Monthly policy dialogues where young people write and present their own proposals.', 'policy'],
+        ['Reading Together', 'A book club that reads and discusses modern Arab thought, one book a month.', 'reads']].forEach(([iname, idesc, tag], k) => {
+        if (hi > 1) return;
+        const iid = nextId('initiatives');
+        db.initiatives.push({ id: iid, hub_id: hubId, name: iname, description: idesc, instagram: `${instagram.replace(/^@/, '')}.${tag}`,
+          links: k === 0 ? { youtube: 'https://youtube.com/' } : {}, logo: null, order: k + 1, created_by: coordId, created_at: sqlNow() });
+        db.events.filter(ev => ev.hub_id === hubId).forEach((ev, n) => { if (n % 2 === k) ev.initiative_id = iid; });
+      });
     });
     return db;
   }
@@ -128,8 +138,33 @@
   const card = u => u && { id: u.id, name: u.name, email: u.email, phone: u.phone, country: u.country, avatar_url: u.avatar || null };
   const eventRow = e => {
     const h = hubById(e.hub_id), { poster, ...rest } = e;
-    return { ...rest, poster_url: poster || null, hub_name: h.name, country: h.country, city: h.city, registered_count: regCount(e.id) };
+    const ini = e.initiative_id ? db.initiatives.find(i => i.id === e.initiative_id) : null;
+    return { ...rest, poster_url: poster || null, hub_name: h.name, country: h.country, city: h.city, registered_count: regCount(e.id),
+      initiative_id: ini ? ini.id : null, initiative_name: ini ? ini.name : null };
   };
+  // ---------- initiatives ----------
+  const LINK_KEYS = ['website', 'youtube', 'tiktok', 'x', 'facebook', 'linkedin', 'whatsapp', 'telegram'];
+  function initFields(b, cur = {}) {
+    const name = str(b.name, 100);
+    if (!name) fail(400, 'Initiative name is required.');
+    const links = {};
+    for (const k of LINK_KEYS) { let v = str(b.links?.[k], 500); if (!v) continue; if (!/^https?:\/\//i.test(v)) v = 'https://' + v; links[k] = safeLink(v); }
+    return { name, description: str(b.description, 3000), instagram: str(b.instagram, 100), links,
+      logo: b.logo === undefined ? cur.logo || null : imageData(b.logo, 200 * 1024) };
+  }
+  const initRow = i => {
+    const evs = db.events.filter(e => e.initiative_id === i.id);
+    return { id: i.id, hub_id: i.hub_id, name: i.name, description: i.description, instagram: i.instagram, links: i.links || {}, logo_url: i.logo || null,
+      events_count: evs.length, upcoming: evs.filter(e => !isPast(e)).length, past_events: evs.filter(isPast).length, created_at: i.created_at };
+  };
+  const hubInits = hubId => db.initiatives.filter(i => i.hub_id === hubId).sort((a, b) => (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name)).map(initRow);
+  function eventInitiative(b, hubId) {
+    const id = b.initiative_id ? Number(b.initiative_id) : null;
+    if (!id) return null;
+    const i = db.initiatives.find(x => x.id === id);
+    if (!i || i.hub_id !== hubId) fail(400, 'Pick an initiative from this hub.');
+    return id;
+  }
   function hubScores() {
     return db.hubs.map(h => {
       const evs = db.events.filter(e => e.hub_id === h.id), past = evs.filter(isPast);
@@ -248,7 +283,7 @@
         .map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city, description: h.description, instagram: h.instagram,
           coordinator_name: user(h.coordinator_id)?.name || null, score: scores[h.id].score, rank: scores[h.id].rank,
           events_count: scores[h.id].events_count, members_count: scores[h.id].members_count,
-          upcoming: db.events.filter(e => e.hub_id === h.id && !isPast(e)).length }));
+          upcoming: db.events.filter(e => e.hub_id === h.id && !isPast(e)).length, initiatives: db.initiatives.filter(i => i.hub_id === h.id).length }));
     }],
     ['GET', /^\/hubs\/(\d+)$/, (q, b, [id], u) => {
       const h = hubById(id) || fail(404, 'Hub not found.'), c = user(h.coordinator_id);
@@ -258,7 +293,7 @@
       return { hub: { ...h }, coordinator: c ? { ...card(c), tags: lt[c.id] || [] } : null,
         coCoordinators: (h.co_ids || []).map(user).filter(Boolean).map(x => ({ ...card(x), tags: lt[x.id] || [] })), score, canManage: manage,
         myTags: lt[u.id] || mine?.tags || [], hubTags: manage ? hubTags : [],
-        events: db.events.filter(e => e.hub_id === id).map(eventRow).sort((a, b) => b.starts_at.localeCompare(a.starts_at)),
+        events: db.events.filter(e => e.hub_id === id).map(eventRow).sort((a, b) => b.starts_at.localeCompare(a.starts_at)), initiatives: hubInits(id),
         myMembership: db.memberships.find(m => m.user_id === u.id && m.hub_id === id)?.status || null,
         members: manage ? db.memberships.filter(m => m.hub_id === id).map(m => ({ ...card(user(m.user_id)), status: m.status, tags: m.tags || [], created_at: m.created_at }))
           .sort((a, b) => b.status.localeCompare(a.status) || a.name.localeCompare(b.name)) : undefined,
@@ -269,6 +304,7 @@
       let list = db.events.map(eventRow);
       if (q.get('country')) list = list.filter(e => e.country === q.get('country'));
       if (q.get('hub')) list = list.filter(e => e.hub_id === Number(q.get('hub')));
+      if (q.get('initiative')) list = list.filter(e => e.initiative_id === Number(q.get('initiative')));
       if (when !== 'all') list = list.filter(e => (when === 'past') === isPast(e));
       return list.sort((a, b) => (when === 'past' ? -1 : 1) * a.starts_at.localeCompare(b.starts_at)).slice(0, 200);
     }],
@@ -306,11 +342,38 @@
     ['POST', /^\/hubs\/(\d+)\/events$/, (q, b, [hubId], u) => {
       hubById(hubId) || fail(404, 'Hub not found.');
       if (!canManage(u, hubId)) fail(403, 'Only this hub’s coordinator or an admin can add events.');
-      const id = nextId('events'); db.events.push({ id, hub_id: hubId, ...eventFields(b), created_by: u.id, created_at: sqlNow() }); return { id };
+      const id = nextId('events'); db.events.push({ id, hub_id: hubId, ...eventFields(b), initiative_id: eventInitiative(b, hubId), created_by: u.id, created_at: sqlNow() }); return { id };
     }],
     ['PUT', /^\/events\/(\d+)$/, (q, b, [id], u) => {
       const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
-      if (!canManage(u, e.hub_id)) fail(403, 'Not allowed.'); Object.assign(e, eventFields(b, e.poster)); return { ok: true };
+      if (!canManage(u, e.hub_id)) fail(403, 'Not allowed.'); Object.assign(e, eventFields(b, e.poster), { initiative_id: eventInitiative(b, e.hub_id) }); return { ok: true };
+    }],
+    ['GET', /^\/hubs\/(\d+)\/initiatives$/, (q, b, [id]) => hubInits(id)],
+    ['GET', /^\/initiatives\/(\d+)$/, (q, b, [id], u) => {
+      const i = db.initiatives.find(x => x.id === id) || fail(404, 'Initiative not found.'), h = hubById(i.hub_id);
+      return { initiative: initRow(i), hub: { id: h.id, name: h.name, country: h.country, city: h.city }, canManage: canManage(u, i.hub_id),
+        events: db.events.filter(e => e.initiative_id === id).map(eventRow).sort((a, b) => b.starts_at.localeCompare(a.starts_at)),
+        siblings: hubInits(i.hub_id).filter(x => x.id !== id) };
+    }],
+    ['POST', /^\/hubs\/(\d+)\/initiatives$/, (q, b, [hubId], u) => {
+      hubById(hubId) || fail(404, 'Hub not found.');
+      if (!canManage(u, hubId)) fail(403, 'Not allowed.');
+      const mine = db.initiatives.filter(i => i.hub_id === hubId);
+      if (mine.length >= 30) fail(400, 'A hub can have up to 30 initiatives.');
+      const id = nextId('initiatives');
+      db.initiatives.push({ id, hub_id: hubId, ...initFields(b), order: Math.max(0, ...mine.map(i => i.order || 0)) + 1, created_by: u.id, created_at: sqlNow() });
+      return { id };
+    }],
+    ['PUT', /^\/initiatives\/(\d+)$/, (q, b, [id], u) => {
+      const i = db.initiatives.find(x => x.id === id) || fail(404, 'Initiative not found.');
+      if (!canManage(u, i.hub_id)) fail(403, 'Not allowed.');
+      Object.assign(i, initFields(b, i)); return { ok: true };
+    }],
+    ['DELETE', /^\/initiatives\/(\d+)$/, (q, b, [id], u) => {
+      const i = db.initiatives.find(x => x.id === id) || fail(404, 'Initiative not found.');
+      if (!canManage(u, i.hub_id)) fail(403, 'Not allowed.');
+      db.events.forEach(e => { if (e.initiative_id === id) e.initiative_id = null; });
+      db.initiatives = db.initiatives.filter(x => x.id !== id); return { ok: true };
     }],
     ['DELETE', /^\/events\/(\d+)$/, (q, b, [id], u) => {
       const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
@@ -379,6 +442,7 @@
       const evIds = new Set(db.events.filter(e => e.hub_id === id).map(e => e.id));
       db.hubs = db.hubs.filter(h => h.id !== id); db.events = db.events.filter(e => e.hub_id !== id);
       db.registrations = db.registrations.filter(r => !evIds.has(r.event_id)); db.memberships = db.memberships.filter(m => m.hub_id !== id);
+      db.initiatives = db.initiatives.filter(i => i.hub_id !== id);
       return { ok: true };
     }],
     ['PUT', /^\/admin\/users\/(\d+)$/, (q, b, [id], u) => {

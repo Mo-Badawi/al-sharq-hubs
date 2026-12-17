@@ -11,6 +11,7 @@ rules_version = '2';
 //
 // Member lists (hubs/{id}/members) are readable only by admins, the hub's coordinator and the member.
 // An event's attend link (events/{id}/private/link) is readable only by registrants and managers.
+// Initiatives (initiatives/{id}) belong to a hub; its coordinators and admins manage them, everyone signed in reads them.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -21,6 +22,7 @@ service cloud.firestore {
     function userPath(u) { return /databases/$(database)/documents/users/$(u); }
     function hubPath(h) { return /databases/$(database)/documents/hubs/$(h); }
     function memberPath(h, u) { return /databases/$(database)/documents/hubs/$(h)/members/$(u); }
+    function initPath(i) { return /databases/$(database)/documents/initiatives/$(i); }
     function eventPath(e) { return /databases/$(database)/documents/events/$(e); }
     function regPath(e, u) { return /databases/$(database)/documents/events/$(e)/registrations/$(u); }
     function userDoc() { return get(/databases/$(database)/documents/users/$(request.auth.uid)); }
@@ -171,7 +173,11 @@ service cloud.firestore {
         && req(d.starts_at, 40) && opt(d.get('ends_at', null), 40) && d.start_ms is int
         && (d.get('capacity', null) == null || (d.capacity is int && d.capacity > 0))
         && d.members_only is bool && d.has_attend_link is bool && d.has_poster is bool
-        && d.registered_count is int && d.registered_count >= 0;
+        && d.registered_count is int && d.registered_count >= 0
+        // an event can belong to one of its hub's initiatives
+        && (d.get('initiative_id', null) == null
+          || (d.initiative_id is string && exists(initPath(d.initiative_id))
+            && get(initPath(d.initiative_id)).data.hub_id == d.hub_id));
     }
 
     match /events/{e} {
@@ -216,6 +222,23 @@ service cloud.firestore {
         && (ev.members_only != true || manages(ev.hub_id)
           || (exists(memberPath(ev.hub_id, me()))
             && get(memberPath(ev.hub_id, me())).data.status == 'approved'));
+    }
+
+    // ---------- initiatives: a hub's ongoing projects, each with its own pages and links ----------
+    function validInitiative(d) {
+      return d.keys().hasOnly(['hub_id', 'name', 'description', 'instagram', 'links', 'logo', 'order', 'created_by', 'created_at', 'updated_at'])
+        && d.hub_id is string && exists(hubPath(d.hub_id))
+        && req(d.name, 100) && opt(d.get('description', null), 3000) && opt(d.get('instagram', null), 100)
+        && (d.get('links', null) == null || (d.links is map && d.links.size() <= 8))
+        && (d.get('logo', null) == null || image(d.logo, 150000))
+        && (d.get('order', 0) is int);
+    }
+    match /initiatives/{i} {
+      allow read: if active();
+      allow create: if manages(request.resource.data.hub_id) && validInitiative(request.resource.data);
+      allow update: if manages(resource.data.hub_id) && request.resource.data.hub_id == resource.data.hub_id
+        && validInitiative(request.resource.data);
+      allow delete: if manages(resource.data.hub_id);
     }
 
     // Full posters and small list thumbnails, kept out of the event documents so lists stay light.

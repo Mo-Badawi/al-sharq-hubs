@@ -104,6 +104,14 @@ const ICONS = {
   camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
   lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   instagram: '<rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r=".6"/>',
+  youtube: '<rect x="2" y="5" width="20" height="14" rx="4"/><path d="m10 9 5 3-5 3z"/>',
+  tiktok: '<path d="M14 3v11.5a3.5 3.5 0 1 1-3.5-3.5"/><path d="M14 3c.4 2.6 2.2 4.4 5 4.6"/>',
+  xlogo: '<path d="M4 4l16 16M20 4 4 20"/>',
+  facebook: '<path d="M15 3h-2.5A3.5 3.5 0 0 0 9 6.5V10H6.5v3.5H9V21h3.5v-7.5H15l.5-3.5h-3V7a1 1 0 0 1 1-1H15z"/>',
+  linkedin: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 10.5V16M8 7.5v.01M12 16v-5.5M12 13a2.5 2.5 0 0 1 5 0v3"/>',
+  whatsapp: '<path d="M4 20l1.3-4A8 8 0 1 1 8.2 19z"/><path d="M9.5 9c0 3 2.5 5.5 5.5 5.5l1-1.5-2-1-1 .8a4 4 0 0 1-2-2l.8-1-1-2z"/>',
+  telegram: '<path d="M21 4 3 11l6 2 2 6 3-4 5 4z"/><path d="m9 13 8-6"/>',
+  rocket: '<path d="M5 15c-1.5 1.5-2 4.5-2 6 1.5 0 4.5-.5 6-2"/><path d="M9 15 6 12c1.5-4.5 5.5-9 13-9 0 7.5-4.5 11.5-9 13z"/><circle cx="14.5" cy="9.5" r="1.5"/>',
   star: '<path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/>',
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
@@ -300,7 +308,7 @@ function hubCard(h) {
       <div class="grow"><h3>${esc(h.name)}</h3><div class="muted small">${place(h.city, h.country)}</div></div>
       <span class="rank-chip" title="${esc(t('Rank'))}">#${h.rank ?? '–'}</span></div>
     <p class="clamp-2">${esc(h.description || '')}</p>
-    <div class="meta">${pill(t('{n} pts', { n: h.score ?? 0 }), 'gold', 'trophy')}
+    <div class="meta">${pill(t('{n} pts', { n: h.score ?? 0 }), 'gold', 'trophy')}${h.initiatives ? pill(count(h.initiatives, '{n} initiative', '{n} initiatives'), 'grey', 'rocket') : ''}
       ${h.upcoming !== undefined ? pill(count(h.upcoming, '{n} upcoming', '{n} upcoming'), h.upcoming ? 'accent' : 'grey', 'calendar') : ''}</div>
   </a>`;
 }
@@ -322,10 +330,78 @@ function eventCard(e, { showHub = true } = {}) {
       <div class="grow">
         <h3 class="clamp-2">${esc(e.title)}</h3>
         <div class="muted small">${showHub ? `${flag(e.country)} ${esc(e.hub_name)} · ` : ''}${esc(fmt(e.starts_at, { weekday: 'short' }))} ${esc(fmtTime(e.starts_at))}</div>
+        ${e.initiative_name ? `<div class="init-line small">${ic('rocket')}<span>${esc(e.initiative_name)}</span></div>` : ''}
         <div class="meta">${eventStatus(e)}${e.members_only ? pill(t('Members only'), 'gold', 'lock') : ''}
           <span class="small muted">${ic('users')} ${e.registered_count}${e.capacity ? ` / ${e.capacity}` : ''}</span></div>
       </div>
     </div></a>`;
+}
+
+// ---------- initiatives ----------
+// Social and web links an initiative can show, in display order.
+const INIT_LINKS = [['website', 'Website', 'globe'], ['youtube', 'YouTube', 'youtube'], ['tiktok', 'TikTok', 'tiktok'], ['x', 'X', 'xlogo'],
+  ['facebook', 'Facebook', 'facebook'], ['linkedin', 'LinkedIn', 'linkedin'], ['whatsapp', 'WhatsApp', 'whatsapp'], ['telegram', 'Telegram', 'telegram']];
+const safeHref = v => (/^https?:\/\//i.test(String(v || '')) ? v : null);
+const igHref = h => 'https://instagram.com/' + encodeURIComponent(String(h).replace(/^@/, ''));
+const initLogo = (i, size = '') => i.logo_url
+  ? `<img class="init-logo ${size}" src="${esc(i.logo_url)}" alt="" loading="lazy" />`
+  : `<span class="init-logo ${size} blank" aria-hidden="true">${esc(initials(i.name))}</span>`;
+// Round icon buttons for an initiative's Instagram and other links.
+function initLinkBtns(i, cls = '') {
+  const items = [];
+  if (i.instagram) items.push([igHref(i.instagram), 'Instagram', 'instagram', '@' + String(i.instagram).replace(/^@/, '')]);
+  for (const [k, label, icon] of INIT_LINKS) { const h = safeHref(i.links?.[k]); if (h) items.push([h, label, icon]); }
+  return items.length ? `<div class="social ${cls}">${items.map(([h, label, icon, text]) =>
+    `<a class="social-btn ${text ? 'wide' : ''}" href="${esc(h)}" target="_blank" rel="noopener noreferrer" title="${esc(label)}" aria-label="${esc(label)}">${ic(icon)}${text ? `<span>${esc(text)}</span>` : ''}</a>`).join('')}</div>` : '';
+}
+function initCard(i) {
+  return `<a class="card init-card" href="#/initiative/${i.id}">
+    <div class="init-card-top">${initLogo(i)}<div class="grow"><h3 class="clamp-2">${esc(i.name)}</h3>
+      <div class="muted small">${i.instagram ? `${ic('instagram')} @${esc(String(i.instagram).replace(/^@/, ''))}` : esc(count(i.events_count, '{n} event', '{n} events'))}</div></div></div>
+    ${i.description ? `<p class="muted small clamp-2">${esc(i.description)}</p>` : ''}
+    <div class="meta">${i.upcoming ? pill(count(i.upcoming, '{n} upcoming', '{n} upcoming'), 'accent', 'calendar') : ''}${pill(count(i.events_count, '{n} event', '{n} events'), 'grey', 'sparkle')}</div></a>`;
+}
+function initForm(hubId, ini) {
+  ini = ini || {};
+  let logo = ini.logo_url || null, logoChanged = false;
+  const links = ini.links || {};
+  const hasMore = INIT_LINKS.some(([k]) => links[k]);
+  modal(ini.id ? t('Edit initiative') : t('New initiative'), `<form class="form" id="inf">
+    <div class="logo-pick">
+      <button type="button" class="logo-drop" id="logoDrop" aria-label="${esc(t('Upload logo'))}"><span id="logoPrev"></span><span class="cam">${ic('camera')}</span></button>
+      <div class="grow"><b>${esc(t('Logo'))}</b> <span class="opt">${esc(t('optional'))}</span>
+        <div class="small muted">${esc(t('A square image works best.'))}</div>
+        <button type="button" class="btn ghost sm" id="rmLogo" hidden>${ic('trash')}${esc(t('Remove'))}</button></div>
+      <input type="file" accept="image/*" id="logoInput" hidden />
+    </div>
+    <label>${esc(t('Initiative name'))}<input name="name" required maxlength="100" value="${esc(ini.name)}" placeholder="${esc(t('For example: Jerusalem in our eyes'))}" /></label>
+    <label><span>${esc(t('Description'))} <span class="opt">${esc(t('optional'))}</span></span><textarea name="description" rows="4" maxlength="3000" placeholder="${esc(t('What is this initiative about?'))}">${esc(ini.description)}</textarea></label>
+    <label><span>${esc(t('Instagram'))} <span class="opt">${esc(t('optional'))}</span></span><input name="instagram" value="${esc(ini.instagram)}" placeholder="@account" autocomplete="off" /></label>
+    <details class="more-links" ${hasMore ? 'open' : ''}><summary>${ic('link')}${esc(t('More links'))}</summary>
+      <div class="two">${INIT_LINKS.map(([k, label, icon]) => `<label class="with-ic">${ic(icon)}<span class="sr-only">${esc(label)}</span>
+        <input name="link_${k}" value="${esc(links[k])}" placeholder="${esc(label)}" inputmode="url" autocomplete="off" /></label>`).join('')}</div></details>
+    <div class="error" id="inErr"></div>
+    <div class="row end"><button class="btn" id="inSave">${esc(ini.id ? t('Save changes') : t('Create initiative'))}</button></div></form>`, (box, close) => {
+    const input = $('#logoInput', box);
+    const draw = () => { $('#logoPrev', box).innerHTML = logo ? `<img src="${esc(logo)}" alt="" />` : ic('image'); $('#rmLogo', box).hidden = !logo; };
+    $('#logoDrop', box).onclick = () => input.click();
+    input.onchange = async () => {
+      if (!input.files[0]) return;
+      try { logo = await readImage(input.files[0], { max: 320, quality: 0.85, square: true }); logoChanged = true; draw(); }
+      catch (err) { toast(err.message, 'error'); }
+    };
+    $('#rmLogo', box).onclick = () => { logo = null; logoChanged = true; draw(); };
+    draw();
+    $('#inf', box).onsubmit = e => { e.preventDefault(); withBusy(e.submitter, async () => {
+      const f = formData(e.target), body = { name: f.name, description: f.description, instagram: f.instagram, links: {} };
+      for (const [k] of INIT_LINKS) body.links[k] = f['link_' + k] || '';
+      if (logoChanged) body.logo = logo || '';
+      try {
+        if (ini.id) { await api('/initiatives/' + ini.id, { method: 'PUT', body }); close(); toast(t('Initiative saved')); router({ quiet: true, keepScroll: true }); }
+        else { const r = await api(`/hubs/${hubId}/initiatives`, { method: 'POST', body }); close(); Sound.play('celebrate'); toast(t('Initiative created')); location.hash = '#/initiative/' + r.id; }
+      } catch (err) { $('#inErr', box).textContent = err.message; Sound.play('error'); }
+    }); };
+  });
 }
 
 // =====================================================================
@@ -679,6 +755,7 @@ routes.hubs = (_, query) => { location.replace('#/' + (query.toString() ? '?' + 
 routes.hub = async id => {
   const d = await api('/hubs/' + id);
   const { hub, coordinator, score, events, canManage, myMembership, members } = d;
+  const initiatives = d.initiatives || [];
   const coCoordinators = d.coCoordinators || [], hubTags = d.hubTags || [], myTags = d.myTags || [];
   const upcoming = events.filter(e => !isPast(e.starts_at)).reverse(), past = events.filter(e => isPast(e.starts_at));
   const approved = (members || []).filter(m => m.status === 'approved'), pending = (members || []).filter(m => m.status === 'pending');
@@ -704,6 +781,12 @@ routes.hub = async id => {
   </div>
   <div class="layout">
     <div>
+      ${initiatives.length || canManage ? `<section class="inits">
+        <div class="section-head"><h2>${ic('rocket')}${esc(t('Initiatives'))} <span class="tab-count">${initiatives.length}</span></h2>
+          ${canManage ? `<button class="btn sm outline" id="addInit">${ic('plus')}${esc(t('New initiative'))}</button>` : ''}</div>
+        ${initiatives.length ? `<div class="scroller init-row">${initiatives.map(initCard).join('')}</div>`
+          : `<p class="muted small">${esc(t('Add the ongoing projects this hub runs, each with its own page and links.'))}</p>`}
+      </section>` : ''}
       <div class="tabs" role="tablist" id="tabs">
         <button role="tab" data-t="upcoming">${esc(t('Upcoming'))} <span class="tab-count">${upcoming.length}</span></button>
         <button role="tab" data-t="past">${esc(t('Past'))} <span class="tab-count">${past.length}</span></button>
@@ -824,7 +907,8 @@ routes.hub = async id => {
     if (!(await confirmDialog(myMembership === 'approved' ? t('Leave this hub?') : t('Cancel your join request?'), { danger: true, confirmText: t('Yes') }))) return;
     await api(`/hubs/${hub.id}/join`, { method: 'DELETE' }); await loadMe(); router({ quiet: true });
   });
-  $('#addEvent')?.addEventListener('click', () => eventForm(hub.id));
+  $('#addEvent')?.addEventListener('click', () => eventForm(hub.id, null, { initiatives }));
+  $('#addInit')?.addEventListener('click', () => initForm(hub.id));
   $('#addMember')?.addEventListener('click', () => memberForm(hub));
   $$('[data-ltags]').forEach(b => b.onclick = () => {
     const lead = [coordinator, ...coCoordinators].find(x => x && String(x.id) === b.dataset.ltags);
@@ -871,7 +955,7 @@ routes.event = async id => {
       <div class="event-hero-grid">
         ${e.poster_url ? `<button class="poster-full" id="posterBtn" aria-label="${esc(t('View poster'))}"><img src="${esc(e.poster_url)}" alt="${esc(t('Event poster'))}" /></button>` : ''}
         <div>
-          <div class="meta">${e.category ? pill(t(e.category), 'on-dark') : ''}${eventStatus(e)}${e.members_only ? pill(t('Members only'), 'gold', 'lock') : ''}</div>
+          <div class="meta">${e.initiative_name ? `<a class="pill on-dark" href="#/initiative/${esc(e.initiative_id)}">${ic('rocket')}${esc(e.initiative_name)}</a>` : ''}${e.category ? pill(t(e.category), 'on-dark') : ''}${eventStatus(e)}${e.members_only ? pill(t('Members only'), 'gold', 'lock') : ''}</div>
           <h1>${esc(e.title)}</h1>
           <p class="hero-sub">${ic('calendar')} ${esc(fmtDay(e.starts_at))}</p>
           <p class="hero-sub">${ic('clock')} ${esc(fmtTime(e.starts_at))}${e.ends_at ? ' – ' + esc(fmtTime(e.ends_at)) : ''}</p>
@@ -973,6 +1057,48 @@ routes.leaderboard = async () => {
       <td class="hide-sm">${h.past_events}</td><td class="hide-sm">${h.attendees}</td>
       <td><div class="score-cell"><div class="bar"><i style="width:${(h.score / max) * 100}%"></i></div><b>${h.score}</b></div></td></tr>`).join('')}
     </tbody></table></div>`;
+};
+
+// ---------- initiative ----------
+routes.initiative = async id => {
+  const { initiative: i, hub, canManage, events, siblings } = await api('/initiatives/' + id);
+  const upcoming = events.filter(e => !isPast(e.starts_at)).reverse(), past = events.filter(e => isPast(e.starts_at));
+  app.innerHTML = `
+  <div class="page-head init-head"><div class="inner">
+    <nav class="crumbs"><a href="#/hub/${esc(hub.id)}">${flag(hub.country)} ${esc(hub.name)}</a>${ic('chevron', 'flip')}<span>${esc(t('Initiative'))}</span></nav>
+    <div class="hub-head">
+      ${initLogo(i, 'lg')}
+      <div class="grow"><h1>${esc(i.name)}</h1><p>${ic('pin')} ${esc(hub.name)} · ${place(hub.city, hub.country)}</p></div>
+      ${canManage ? `<div class="hub-side"><button class="btn white" id="editInit">${ic('edit')}${esc(t('Edit'))}</button>
+        <button class="btn white ghosty" id="delInit" aria-label="${esc(t('Delete'))}">${ic('trash')}</button></div>` : ''}
+    </div>
+    ${initLinkBtns(i, 'on-dark')}
+  </div></div>
+  <div class="layout">
+    <div>
+      ${canManage ? `<div class="row toolbar"><button class="btn" id="addEvent">${ic('calplus')}${esc(t('New event'))}</button></div>` : ''}
+      <div class="section-head"><h2>${esc(t('Upcoming'))} <span class="tab-count">${upcoming.length}</span></h2></div>
+      <div class="grid events">${upcoming.map(e => eventCard(e, { showHub: false })).join('') || empty(esc(t('No upcoming events — check back soon.')), 'calendar')}</div>
+      ${past.length ? `<div class="section-head"><h2>${esc(t('Past'))} <span class="tab-count">${past.length}</span></h2></div>
+        <div class="grid events">${past.map(e => eventCard(e, { showHub: false })).join('')}</div>` : ''}
+    </div>
+    <aside class="side">
+      <div class="card"><h3>${esc(t('About'))}</h3><p class="muted pre">${esc(i.description || t('No description yet.'))}</p></div>
+      <div class="card"><h3>${esc(t('Activity'))}</h3>
+        <div class="kv"><span>${esc(t('Events held'))}</span><b>${i.past_events}</b></div>
+        <div class="kv"><span>${esc(t('Upcoming events'))}</span><b>${i.upcoming}</b></div></div>
+      ${siblings.length ? `<div class="card"><h3>${esc(t('More from {hub}', { hub: hub.name }))}</h3><div class="stack-sm">
+        ${siblings.map(x => `<a class="person sm link-card" href="#/initiative/${esc(x.id)}">${initLogo(x, 'sm')}<div class="grow"><b>${esc(x.name)}</b>
+          <div class="small muted">${esc(count(x.events_count, '{n} event', '{n} events'))}</div></div></a>`).join('')}</div></div>` : ''}
+      <a class="btn ghost block" href="#/hub/${esc(hub.id)}">${ic('back', 'flip')}${esc(t('Back to {hub}', { hub: hub.name }))}</a>
+    </aside>
+  </div>`;
+  $('#editInit')?.addEventListener('click', () => initForm(hub.id, i));
+  $('#addEvent')?.addEventListener('click', () => eventForm(hub.id, null, { initiativeId: i.id }));
+  $('#delInit')?.addEventListener('click', async () => {
+    if (!(await confirmDialog(t('Delete the initiative “{name}”? Its events stay in the hub.', { name: i.name }), { danger: true, confirmText: t('Delete') }))) return;
+    await api('/initiatives/' + i.id, { method: 'DELETE' }); toast(t('Initiative deleted')); location.hash = '#/hub/' + hub.id;
+  });
 };
 
 // ---------- profile ----------
@@ -1319,8 +1445,10 @@ function hubDetailsForm(h) {
 }
 
 const CATEGORIES = ['Workshop', 'Panel', 'Talk', 'Reading Club', 'Debate', 'Simulation', 'Volunteering', 'Networking', 'Social', 'Training', 'Trip', 'Sports'];
-function eventForm(hubId, ev) {
+async function eventForm(hubId, ev, opts = {}) {
   ev = ev || {};
+  const initiatives = opts.initiatives || await api(`/hubs/${hubId}/initiatives`).catch(() => []);
+  const initSel = ev.initiative_id || opts.initiativeId || '';
   let poster = ev.poster_url || null, posterChanged = false;
   modal(ev.id ? t('Edit event') : t('New event'), `<form class="form" id="evf">
     <div class="poster-drop" id="posterDrop" tabindex="0" role="button" aria-label="${esc(t('Upload poster'))}">
@@ -1330,6 +1458,8 @@ function eventForm(hubId, ev) {
     </div>
     <button type="button" class="btn ghost sm" id="rmPoster" hidden>${ic('trash')}${esc(t('Remove poster'))}</button>
     <label>${esc(t('Title'))}<input name="title" required value="${esc(ev.title)}" /></label>
+    ${initiatives.length ? `<label><span>${esc(t('Initiative'))} <span class="opt">${esc(t('optional'))}</span></span><select name="initiative_id">
+      <option value="">${esc(t('No initiative'))}</option>${initiatives.map(i => `<option value="${esc(i.id)}" ${String(initSel) === String(i.id) ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>` : ''}
     <div class="two">
       <label>${esc(t('Starts'))}<input name="starts_at" type="datetime-local" required value="${ev.starts_at ? toLocalInput(ev.starts_at) : ''}" /></label>
       <label><span>${esc(t('Ends'))} <span class="opt">${esc(t('optional'))}</span></span><input name="ends_at" type="datetime-local" value="${ev.ends_at ? toLocalInput(ev.ends_at) : ''}" /></label>
@@ -1409,7 +1539,7 @@ async function router(opts = {}) {
   app.classList.toggle('animate', isNewPage && !opts.quiet);
   if (isNewPage && !opts.quiet) { animateIn(app); if (!opts.keepScroll) window.scrollTo(0, 0); $('#app').focus({ preventScroll: true }); }
   document.title = (name && name !== '' ? t({ hub: 'Hub', event: 'Event', events: 'Events', leaderboard: 'Leaderboard', profile: 'My profile',
-    settings: 'Settings', admin: 'Admin', login: 'Sign in', signup: 'Create account', welcome: 'Welcome' }[name] || 'Hubs') + ' · ' : '') + 'Al Sharq Hubs';
+    settings: 'Settings', admin: 'Admin', login: 'Sign in', signup: 'Create account', welcome: 'Welcome', initiative: 'Initiative' }[name] || 'Hubs') + ' · ' : '') + 'Al Sharq Hubs';
 }
 window.addEventListener('hashchange', () => { Sound.play('nav'); router(); });
 async function loadMe(applyServerSettings = false) {
