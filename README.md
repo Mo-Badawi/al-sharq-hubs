@@ -50,7 +50,7 @@ The Spark plan allows 50,000 document reads and 20,000 writes per day, which is 
 
 From the profile menu, **Settings** lets each person choose:
 
-- **Language:** English, Arabic (right to left) or Turkish. In Arabic a hub is a **ديوان** (hubs: **دواوين**), and hub names follow: "Palestine Hub" shows as "ديوان فلسطين", "Doha Hub" as "ديوان الدوحة". Name a hub "<country or city> Hub" in English and the Arabic name is made for you.
+- **Language:** English, Arabic (right to left) or Turkish. In Arabic a hub is a **ديوان** (hubs: **دواوين**), and hub names follow: "Palestine Hub" shows as "ديوان فلسطين", "Doha Hub" as "ديوان الدوحة". Name a hub "<country or city> Hub" in English and the Arabic name is made for you; admins can also type their own **Arabic name** in the hub form, which then wins.
 - **Appearance:** light, dark or follow the system
 - **Colour-blind mode:** red–green or blue–yellow safe colours, with icons and underlines so status never depends on colour alone
 - **Sound effects** and **animations:** on or off

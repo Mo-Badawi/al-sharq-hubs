@@ -115,7 +115,7 @@ function ensureColumns(table, cols) {
   for (const [name, def] of cols) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
 }
 ensureColumns('users', [['city', 'TEXT'], ['bio', 'TEXT'], ['avatar', 'TEXT'], ['settings', 'TEXT'], ['updated_at', "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'"]]);
-ensureColumns('hubs', [['created_by', 'INTEGER'], ['lead_tags', 'TEXT']]);
+ensureColumns('hubs', [['created_by', 'INTEGER'], ['lead_tags', 'TEXT'], ['name_ar', 'TEXT']]);
 ensureColumns('memberships', [['tags', 'TEXT']]);
 ensureColumns('events', [['initiative_id', 'INTEGER REFERENCES initiatives(id) ON DELETE SET NULL']]);
 ensureColumns('events', [['attend_link', 'TEXT'], ['poster', 'TEXT'], ['ends_at', 'TEXT'], ['updated_at', "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'"]]);

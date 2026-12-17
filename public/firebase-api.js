@@ -209,7 +209,7 @@
   function eventRow(e) {
     const h = hubs.get(e.hub_id) || {};
     const ini = e.initiative_id ? inits?.get(e.initiative_id) : null;
-    return { ...e, poster_url: thumbCache.get(e.id) || null, hub_name: h.name || '', country: h.country || '', city: h.city || null,
+    return { ...e, poster_url: thumbCache.get(e.id) || null, hub_name: h.name || '', hub_name_ar: h.name_ar || null, country: h.country || '', city: h.city || null,
       initiative_id: ini ? ini.id : null, initiative_name: ini ? ini.name : null,
       registered_count: e.registered_count || 0, members_only: e.members_only ? 1 : 0 };
   }
@@ -223,7 +223,7 @@
     return [...hubs.values()].map(h => {
       const mine = evs.filter(e => e.hub_id === h.id), past = mine.filter(isPast);
       const attendees = past.reduce((n, e) => n + (e.registered_count || 0), 0);
-      return { id: h.id, name: h.name, country: h.country, city: h.city, events_count: mine.length, past_events: past.length, attendees,
+      return { id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city, events_count: mine.length, past_events: past.length, attendees,
         members_count: h.members_count || 0, score: past.length * POINTS_PER_EVENT + attendees * POINTS_PER_ATTENDEE };
     }).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name)).map((h, i) => ({ ...h, rank: i + 1 }));
   }
@@ -304,7 +304,7 @@
     const coUsers = await Promise.all(coIds.map(lookup));
     const cardOf = x => ({ id: x.id, name: x.name, email: x.email, phone: x.phone || null });
     return {
-      f: { name, country, city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100),
+      f: { name, name_ar: str(b.name_ar, 120), country, city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100),
         coordinator_id, coordinator: coordUser ? cardOf(coordUser) : null, co_ids: coIds, co: coUsers.map(cardOf) },
       team: [coordUser, ...coUsers].filter(Boolean),
     };
@@ -480,10 +480,10 @@
           email_verified: !!currentUser.emailVerified, verify_for_admin: owner && !currentUser.emailVerified,
           providers: currentUser.providerData.map(x => x.providerId) },
         memberships: mem.map(m => ({ m: m.data(), h: hubs.get(m.data().hub_id) })).filter(x => x.h)
-          .map(({ m, h }) => ({ status: m.status, id: h.id, name: h.name, country: h.country, city: h.city, tags: m.tags || [] })),
-        coordinating: [...hubs.values()].filter(h => leads(u, h)).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city, tags: (h.lead_tags || {})[u.id] || [] })),
+          .map(({ m, h }) => ({ status: m.status, id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city, tags: m.tags || [] })),
+        coordinating: [...hubs.values()].filter(h => leads(u, h)).map(h => ({ id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city, tags: (h.lead_tags || {})[u.id] || [] })),
         leading: [...inits.values()].filter(i => (i.lead_ids || []).includes(u.id))
-          .map(i => ({ id: i.id, name: i.name, logo_url: i.logo || null, hub_id: i.hub_id, hub_name: hubs.get(i.hub_id)?.name || '', country: hubs.get(i.hub_id)?.country || '' })),
+          .map(i => ({ id: i.id, name: i.name, logo_url: i.logo || null, hub_id: i.hub_id, hub_name: hubs.get(i.hub_id)?.name || '', hub_name_ar: hubs.get(i.hub_id)?.name_ar || null, country: hubs.get(i.hub_id)?.country || '' })),
         registrations: await withThumbs(myEvents),
       };
     }, true],
@@ -560,7 +560,7 @@
       const scores = Object.fromEntries(hubScores().map(s => [s.id, s])), evs = [...events.values()];
       return [...hubs.values()].filter(h => !q.get('country') || h.country === q.get('country'))
         .sort((a, b) => a.country.localeCompare(b.country) || a.name.localeCompare(b.name))
-        .map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city, description: h.description, instagram: h.instagram,
+        .map(h => ({ id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city, description: h.description, instagram: h.instagram,
           coordinator_name: h.coordinator?.name || null, score: scores[h.id].score, rank: scores[h.id].rank,
           events_count: scores[h.id].events_count, members_count: h.members_count || 0,
           upcoming: evs.filter(e => e.hub_id === h.id && !isPast(e)).length,
@@ -759,7 +759,7 @@
         hubs: [...hubs.values()].sort((a, b) => a.country.localeCompare(b.country) || a.name.localeCompare(b.name))
           .map(h => ({ ...h, coordinator_name: h.coordinator?.name || null, coordinator_email: h.coordinator?.email || null, ...scores[h.id] })),
         pending: pending.filter(m => hubs.has(m.hub_id))
-          .map(m => ({ user_id: m.user_id, name: m.name, email: m.email, hub_id: m.hub_id, hub_name: hubs.get(m.hub_id).name, created_at: m.created_at })),
+          .map(m => ({ user_id: m.user_id, name: m.name, email: m.email, hub_id: m.hub_id, hub_name: hubs.get(m.hub_id).name, hub_name_ar: hubs.get(m.hub_id).name_ar || null, created_at: m.created_at })),
         totals: { users: users.length, admins: users.filter(isAdmin).length, members: [...hubs.values()].reduce((n, h) => n + (h.members_count || 0), 0), registrations: regs,
           events: evs.length, upcoming: evs.filter(e => !isPast(e)).length },
       };
@@ -808,7 +808,7 @@
       const leadProfs = await Promise.all((i.leads || []).map(x => profile(x.id)));
       const row = initRow(i);
       row.leads = row.leads.map((x, k) => ({ ...x, avatar_url: leadProfs[k]?.avatar || null }));
-      return { initiative: row, hub: { id: h.id, name: h.name, country: h.country, city: h.city || null },
+      return { initiative: row, hub: { id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city || null },
         canManage: canManage(u, i.hub_id), isLead: leadsInit(u, id), events: evs, siblings: hubInits(i.hub_id).filter(x => x.id !== id) };
     }],
     ['POST', R('/hubs/:id/initiatives'), async (q, b, [hubId], u) => {

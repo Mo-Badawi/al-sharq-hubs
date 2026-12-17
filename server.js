@@ -142,7 +142,7 @@ const POSTER_URL = `CASE WHEN e.poster IS NOT NULL THEN 'api/events/' || e.id ||
 const EVENT_SELECT = `
   SELECT e.id, e.hub_id, e.title, e.description, e.category, e.location, e.attend_link, e.starts_at, e.ends_at,
     e.capacity, e.members_only, e.created_at, ${POSTER_URL} AS poster_url,
-    h.name AS hub_name, h.country, h.city, e.initiative_id, i.name AS initiative_name,
+    h.name AS hub_name, h.name_ar AS hub_name_ar, h.country, h.city, e.initiative_id, i.name AS initiative_name,
     (SELECT COUNT(*) FROM registrations r WHERE r.event_id=e.id) AS registered_count
   FROM events e JOIN hubs h ON h.id=e.hub_id LEFT JOIN initiatives i ON i.id=e.initiative_id`;
 
@@ -182,7 +182,7 @@ function eventInitiative(b, hubId) {
 
 function hubScores() {
   return all(`
-    SELECT h.id, h.name, h.country, h.city,
+    SELECT h.id, h.name, h.name_ar, h.country, h.city,
       (SELECT COUNT(*) FROM events e WHERE e.hub_id=h.id) AS events_count,
       (SELECT COUNT(*) FROM events e WHERE e.hub_id=h.id AND e.starts_at <= datetime('now')) AS past_events,
       (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id=r.event_id
@@ -249,11 +249,11 @@ app.get('/api/me', (req, res) => {
   u.settings = u.settings ? JSON.parse(u.settings) : null;
   res.json({
     user: u,
-    memberships: all(`SELECT m.status, m.tags, h.id, h.name, h.country, h.city FROM memberships m JOIN hubs h ON h.id=m.hub_id WHERE m.user_id=? ORDER BY h.name`, u.id)
+    memberships: all(`SELECT m.status, m.tags, h.id, h.name, h.name_ar, h.country, h.city FROM memberships m JOIN hubs h ON h.id=m.hub_id WHERE m.user_id=? ORDER BY h.name`, u.id)
       .map(m => ({ ...m, tags: parseTags(m.tags) })),
-    coordinating: all(`SELECT h.id,h.name,h.country,h.city,h.lead_tags FROM hubs h WHERE ${LEADS_SQL} ORDER BY h.name`, u.id, u.id)
+    coordinating: all(`SELECT h.id,h.name,h.name_ar,h.country,h.city,h.lead_tags FROM hubs h WHERE ${LEADS_SQL} ORDER BY h.name`, u.id, u.id)
       .map(({ lead_tags, ...h }) => ({ ...h, tags: parseMap(lead_tags)[u.id] || [] })),
-    leading: all(`SELECT i.id,i.name,i.logo AS logo_url,i.hub_id,h.name AS hub_name,h.country FROM initiative_leads l JOIN initiatives i ON i.id=l.initiative_id
+    leading: all(`SELECT i.id,i.name,i.logo AS logo_url,i.hub_id,h.name AS hub_name,h.name_ar AS hub_name_ar,h.country FROM initiative_leads l JOIN initiatives i ON i.id=l.initiative_id
       JOIN hubs h ON h.id=i.hub_id WHERE l.user_id=? ORDER BY i.name`, u.id),
     registrations: all(`${EVENT_SELECT} JOIN registrations r ON r.event_id=e.id WHERE r.user_id=? ORDER BY e.starts_at`, u.id),
   });
@@ -326,7 +326,7 @@ app.get('/api/countries', (_req, res) => {
 
 app.get('/api/hubs', (req, res) => {
   const scores = Object.fromEntries(hubScores().map(s => [s.id, s]));
-  let rows = all(`SELECT h.id,h.name,h.country,h.city,h.description,h.instagram, u.name AS coordinator_name,
+  let rows = all(`SELECT h.id,h.name,h.name_ar,h.country,h.city,h.description,h.instagram, u.name AS coordinator_name,
       (SELECT COUNT(*) FROM events e WHERE e.hub_id=h.id AND e.starts_at > datetime('now')) AS upcoming,
       (SELECT COUNT(*) FROM initiatives i WHERE i.hub_id=h.id) AS initiatives
     FROM hubs h LEFT JOIN users u ON u.id=h.coordinator_id ORDER BY h.country,h.name`);
@@ -337,7 +337,7 @@ app.get('/api/hubs', (req, res) => {
 
 app.get('/api/hubs/:id', (req, res) => {
   const id = Number(req.params.id);
-  const hub = one('SELECT id,name,country,city,description,instagram,coordinator_id,lead_tags,created_at FROM hubs WHERE id=?', id);
+  const hub = one('SELECT id,name,name_ar,country,city,description,instagram,coordinator_id,lead_tags,created_at FROM hubs WHERE id=?', id);
   if (!hub) fail(404, 'Hub not found.');
   const leadTags = parseMap(hub.lead_tags); delete hub.lead_tags;
   const coordinator = hub.coordinator_id
@@ -452,7 +452,7 @@ app.get('/api/hubs/:id/initiatives', (req, res) => res.json(hubInits(Number(req.
 app.get('/api/initiatives/:id', (req, res) => {
   const i = one('SELECT * FROM initiatives WHERE id=?', Number(req.params.id));
   if (!i) fail(404, 'Initiative not found.');
-  const hub = one('SELECT id,name,country,city FROM hubs WHERE id=?', i.hub_id);
+  const hub = one('SELECT id,name,name_ar,country,city FROM hubs WHERE id=?', i.hub_id);
   res.json({ initiative: initRow(i), hub, canManage: canManageHub(req.user, i.hub_id), isLead: leadsInit(req.user, i.id),
     events: all(`${EVENT_SELECT} WHERE e.initiative_id=? ORDER BY e.starts_at DESC`, i.id),
     siblings: hubInits(i.hub_id).filter(x => x.id !== i.id) });
@@ -538,7 +538,7 @@ app.get('/api/admin/overview', requireAdmin, (_req, res) => {
   res.json({
     hubs: all(`SELECT h.*, u.name AS coordinator_name, u.email AS coordinator_email FROM hubs h
       LEFT JOIN users u ON u.id=h.coordinator_id ORDER BY h.country,h.name`).map(h => ({ ...h, co: coCoordinators(h.id), ...scores[h.id] })),
-    pending: all(`SELECT u.id AS user_id,u.name,u.email,h.id AS hub_id,h.name AS hub_name,m.created_at FROM memberships m
+    pending: all(`SELECT u.id AS user_id,u.name,u.email,h.id AS hub_id,h.name AS hub_name,h.name_ar AS hub_name_ar,m.created_at FROM memberships m
       JOIN users u ON u.id=m.user_id JOIN hubs h ON h.id=m.hub_id WHERE m.status='pending' ORDER BY m.created_at`),
     totals: {
       users: one('SELECT COUNT(*) c FROM users').c,
@@ -568,7 +568,7 @@ function hubFields(b) {
   const co = [...new Set((Array.isArray(b.co_ids) ? b.co_ids : []).map(Number))].filter(x => x && x !== coord);
   if (co.length > 10) fail(400, 'A hub can have up to 10 co-coordinators.');
   if (co.some(x => !one('SELECT id FROM users WHERE id=?', x))) fail(400, 'The selected coordinator does not exist.');
-  return { f: [name, country, str(b.city, 80), str(b.description, 4000), str(b.instagram, 100), coord], co };
+  return { f: [name, country, str(b.city, 80), str(b.description, 4000), str(b.instagram, 100), coord, str(b.name_ar, 120)], co };
 }
 function promoteCoordinator(uid) {
   if (uid) run("UPDATE users SET role='coordinator' WHERE id=? AND role='user'", uid);
@@ -580,13 +580,13 @@ function saveTeam(hubId, coord, co) {
 }
 app.post('/api/admin/hubs', requireAdmin, (req, res) => {
   const { f, co } = hubFields(req.body);
-  const r = run('INSERT INTO hubs (name,country,city,description,instagram,coordinator_id,created_by) VALUES (?,?,?,?,?,?,?)', ...f, req.user.id);
+  const r = run('INSERT INTO hubs (name,country,city,description,instagram,coordinator_id,name_ar,created_by) VALUES (?,?,?,?,?,?,?,?)', ...f, req.user.id);
   saveTeam(Number(r.lastInsertRowid), f[5], co);
   res.json({ id: Number(r.lastInsertRowid) });
 });
 app.put('/api/admin/hubs/:id', requireAdmin, (req, res) => {
   const { f, co } = hubFields(req.body), id = Number(req.params.id);
-  run('UPDATE hubs SET name=?,country=?,city=?,description=?,instagram=?,coordinator_id=? WHERE id=?', ...f, id);
+  run('UPDATE hubs SET name=?,country=?,city=?,description=?,instagram=?,coordinator_id=?,name_ar=? WHERE id=?', ...f, id);
   saveTeam(id, f[5], co);
   res.json({ ok: true });
 });

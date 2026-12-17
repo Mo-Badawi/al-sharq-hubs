@@ -124,7 +124,7 @@ service cloud.firestore {
 
     // ---------- hubs ----------
     function validHub(d) {
-      return req(d.name, 120) && req(d.country, 80) && opt(d.get('city', null), 80)
+      return req(d.name, 120) && opt(d.get('name_ar', null), 120) && req(d.country, 80) && opt(d.get('city', null), 80)
         && opt(d.get('description', null), 4000) && opt(d.get('instagram', null), 100)
         && (d.coordinator_id == null || d.coordinator_id is string)
         && (d.coordinator == null || d.coordinator is map)

@@ -147,7 +147,7 @@
   const eventRow = e => {
     const h = hubById(e.hub_id), { poster, ...rest } = e;
     const ini = e.initiative_id ? db.initiatives.find(i => i.id === e.initiative_id) : null;
-    return { ...rest, poster_url: poster || null, hub_name: h.name, country: h.country, city: h.city, registered_count: regCount(e.id),
+    return { ...rest, poster_url: poster || null, hub_name: h.name, hub_name_ar: h.name_ar || null, country: h.country, city: h.city, registered_count: regCount(e.id),
       initiative_id: ini ? ini.id : null, initiative_name: ini ? ini.name : null };
   };
   // ---------- initiatives ----------
@@ -180,7 +180,7 @@
       const evs = db.events.filter(e => e.hub_id === h.id), past = evs.filter(isPast);
       const pastIds = new Set(past.map(e => e.id));
       const attendees = db.registrations.filter(r => pastIds.has(r.event_id)).length;
-      return { id: h.id, name: h.name, country: h.country, city: h.city, events_count: evs.length, past_events: past.length, attendees,
+      return { id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city, events_count: evs.length, past_events: past.length, attendees,
         members_count: db.memberships.filter(m => m.hub_id === h.id && m.status === 'approved').length,
         score: past.length * POINTS_PER_EVENT + attendees * POINTS_PER_ATTENDEE };
     }).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name)).map((h, i) => ({ ...h, rank: i + 1 }));
@@ -214,7 +214,7 @@
     const co_ids = [...new Set((Array.isArray(b.co_ids) ? b.co_ids : []).map(Number))].filter(x => x && x !== coordinator_id);
     if (co_ids.length > 10) fail(400, 'A hub can have up to 10 co-coordinators.');
     if (co_ids.some(x => !user(x))) fail(400, 'The selected coordinator does not exist.');
-    return { name, country, city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100), coordinator_id, co_ids };
+    return { name, name_ar: str(b.name_ar, 120), country, city: str(b.city, 80), description: str(b.description, 4000), instagram: str(b.instagram, 100), coordinator_id, co_ids };
   }
   const promote = uid => { const u = uid && user(uid); if (u && u.role === 'user') u.role = 'coordinator'; };
   const promoteTeam = f => [f.coordinator_id, ...f.co_ids].forEach(promote);
@@ -248,10 +248,10 @@
       return {
         user: { id: u.id, name: u.name, email: u.email, phone: u.phone, country: u.country, city: u.city, bio: u.bio, role: u.role,
           settings: u.settings, created_at: u.created_at, avatar_url: u.avatar || null },
-        memberships: db.memberships.filter(m => m.user_id === u.id).map(m => { const h = hubById(m.hub_id); return { status: m.status, tags: m.tags || [], id: h.id, name: h.name, country: h.country, city: h.city }; }),
-        coordinating: db.hubs.filter(h => leads(u, h)).map(h => ({ tags: (h.lead_tags || {})[u.id] || [], id: h.id, name: h.name, country: h.country, city: h.city })),
+        memberships: db.memberships.filter(m => m.user_id === u.id).map(m => { const h = hubById(m.hub_id); return { status: m.status, tags: m.tags || [], id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city }; }),
+        coordinating: db.hubs.filter(h => leads(u, h)).map(h => ({ tags: (h.lead_tags || {})[u.id] || [], id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city })),
         leading: db.initiatives.filter(i => (i.lead_ids || []).includes(u.id)).map(i => ({ id: i.id, name: i.name, logo_url: i.logo || null, hub_id: i.hub_id,
-          hub_name: hubById(i.hub_id)?.name || '', country: hubById(i.hub_id)?.country || '' })),
+          hub_name: hubById(i.hub_id)?.name || '', hub_name_ar: hubById(i.hub_id)?.name_ar || null, country: hubById(i.hub_id)?.country || '' })),
         registrations: db.registrations.filter(r => r.user_id === u.id).map(r => eventRow(db.events.find(e => e.id === r.event_id)))
           .sort((a, b) => a.starts_at.localeCompare(b.starts_at)),
       };
@@ -292,7 +292,7 @@
       const scores = Object.fromEntries(hubScores().map(s => [s.id, s]));
       return db.hubs.filter(h => !q.get('country') || h.country === q.get('country'))
         .sort((a, b) => a.country.localeCompare(b.country) || a.name.localeCompare(b.name))
-        .map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city, description: h.description, instagram: h.instagram,
+        .map(h => ({ id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city, description: h.description, instagram: h.instagram,
           coordinator_name: user(h.coordinator_id)?.name || null, score: scores[h.id].score, rank: scores[h.id].rank,
           events_count: scores[h.id].events_count, members_count: scores[h.id].members_count,
           upcoming: db.events.filter(e => e.hub_id === h.id && !isPast(e)).length, initiatives: db.initiatives.filter(i => i.hub_id === h.id).length }));
@@ -367,7 +367,7 @@
     ['GET', /^\/hubs\/(\d+)\/initiatives$/, (q, b, [id]) => hubInits(id)],
     ['GET', /^\/initiatives\/(\d+)$/, (q, b, [id], u) => {
       const i = db.initiatives.find(x => x.id === id) || fail(404, 'Initiative not found.'), h = hubById(i.hub_id);
-      return { initiative: initRow(i), hub: { id: h.id, name: h.name, country: h.country, city: h.city }, canManage: canManage(u, i.hub_id), isLead: leadsInit(u, id),
+      return { initiative: initRow(i), hub: { id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city }, canManage: canManage(u, i.hub_id), isLead: leadsInit(u, id),
         events: db.events.filter(e => e.initiative_id === id).map(eventRow).sort((a, b) => b.starts_at.localeCompare(a.starts_at)),
         siblings: hubInits(i.hub_id).filter(x => x.id !== id) };
     }],
@@ -432,7 +432,7 @@
           .map(h => ({ ...h, coordinator_name: user(h.coordinator_id)?.name || null, coordinator_email: user(h.coordinator_id)?.email || null,
             co: (h.co_ids || []).map(user).filter(Boolean).map(card), ...scores[h.id] })),
         pending: db.memberships.filter(m => m.status === 'pending').map(m => ({ user_id: m.user_id, name: user(m.user_id).name, email: user(m.user_id).email,
-          hub_id: m.hub_id, hub_name: hubById(m.hub_id).name, created_at: m.created_at })),
+          hub_id: m.hub_id, hub_name: hubById(m.hub_id).name, hub_name_ar: hubById(m.hub_id).name_ar || null, created_at: m.created_at })),
         totals: { users: db.users.length, admins: db.users.filter(isAdmin).length, members: db.memberships.filter(m => m.status === 'approved').length,
           registrations: db.registrations.length, events: db.events.length, upcoming: db.events.filter(e => !isPast(e)).length },
       };
