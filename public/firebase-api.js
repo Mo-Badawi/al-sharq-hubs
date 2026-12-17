@@ -54,6 +54,17 @@
   class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
   const fail = (s, m) => { throw new HttpError(s, m); };
   const sqlNow = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
+  // Ticket codes: 8 characters without look-alikes (no 0/O, 1/I/L). The QR holds "ASH1:<event id>:<code>".
+  const TICKET_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const ticketCode = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), x => TICKET_ABC[x % TICKET_ABC.length]).join('');
+  function readTicket(raw, eventId) {
+    const s = String(raw || '').trim(), m = s.match(/^ASH1:([^:]+):([A-Za-z0-9]+)$/);
+    if (m && m[1] !== String(eventId)) fail(400, 'This ticket is for a different event.');
+    const code = (m ? m[2] : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (code.length !== 8) fail(400, 'That is not a valid ticket code.');
+    return code;
+  }
+
   const toSql = d => new Date(d).toISOString().slice(0, 19).replace('T', ' ');
   const str = (v, max = 2000) => (v == null ? null : String(v).trim().slice(0, max) || null);
   const d = p => F.doc(db, p);
@@ -601,17 +612,24 @@
     ['GET', R('/events/:id'), async (q, b, [id], u) => {
       await live();
       const e = events.get(id) || fail(404, 'Event not found.'), manage = canManageEvent(u, e);
-      const registered = (await F.getDoc(d(`events/${id}/registrations/${u.id}`))).exists();
+      const regSnap = await F.getDoc(d(`events/${id}/registrations/${u.id}`)), registered = regSnap.exists();
+      let ticket = null;
+      if (registered) {
+        const r = regSnap.data();
+        ticket = { code: r.code || null, checked_in_at: r.checked_in_at || null };
+        if (!r.code) { ticket.code = ticketCode(); await F.updateDoc(regSnap.ref, { code: ticket.code }).catch(() => { ticket.code = null; }); }
+      }
       const ev = eventRow(e);
       const [link, poster, attendees, coordProf] = await Promise.all([
         (registered || manage) && e.has_attend_link ? F.getDoc(d(`events/${id}/private/link`)).then(s => s.data()?.attend_link || null).catch(() => null) : null,
         e.has_poster ? F.getDoc(d('posters/' + id)).then(s => s.data()?.data || null).catch(() => null) : null,
-        manage ? F.getDocs(col(`events/${id}/registrations`)).then(s => s.docs.map(x => ({ ...card(x.data()), created_at: x.data().created_at }))) : undefined,
+        manage ? F.getDocs(col(`events/${id}/registrations`)).then(s => s.docs.map(x => ({ ...card(x.data()), created_at: x.data().created_at, checked_in_at: x.data().checked_in_at || null }))
+          .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))) : undefined,
         profile(hubs.get(e.hub_id)?.coordinator_id),
       ]);
       ev.attend_link = link; ev.has_attend_link = !!e.has_attend_link; ev.poster_url = poster;
       const c = hubs.get(e.hub_id)?.coordinator;
-      return { event: ev, registered, canManage: manage, attendees, coordinator: c ? { ...c, avatar_url: coordProf?.avatar || null } : null };
+      return { event: ev, registered, ticket, canManage: manage, attendees, coordinator: c ? { ...c, avatar_url: coordProf?.avatar || null } : null };
     }],
     ['GET', R('/leaderboard'), async () => { await live(); return { rules: { perEvent: POINTS_PER_EVENT, perAttendee: POINTS_PER_ATTENDEE }, hubs: hubScores() }; }],
 
@@ -629,7 +647,7 @@
         if (!isMember) fail(403, 'This event is for hub members only. Request to join the hub first.');
         if ((await tx.get(regRef)).exists()) return;
         if (e.capacity && (e.registered_count || 0) >= e.capacity) fail(400, 'Sorry, this event is full.');
-        tx.set(regRef, { user_id: u.id, event_id: id, hub_id: e.hub_id, name: u.name, email: u.email, phone: u.phone || null, country: u.country || null, created_at: sqlNow() });
+        tx.set(regRef, { user_id: u.id, event_id: id, hub_id: e.hub_id, name: u.name, email: u.email, phone: u.phone || null, country: u.country || null, created_at: sqlNow(), code: ticketCode() });
         tx.update(evRef, { registered_count: (e.registered_count || 0) + 1 });
       });
       return { ok: true };
@@ -642,6 +660,32 @@
         tx.delete(regRef);
         if (es.exists()) tx.update(evRef, { registered_count: Math.max(0, (es.data().registered_count || 0) - 1) });
       });
+      return { ok: true };
+    }],
+    // ---------- check-in (the event's hub managers and initiative leads) ----------
+    ['POST', R('/events/:id/checkin'), async (q, b, [id], u) => {
+      await live();
+      const e = events.get(id) || fail(404, 'Event not found.');
+      if (!canManageEvent(u, e)) fail(403, 'Only the event’s organisers can check people in.');
+      let snap;
+      if (b.user_id) snap = await F.getDoc(d(`events/${id}/registrations/${b.user_id}`));
+      else {
+        const code = readTicket(b.code, id);
+        snap = (await F.getDocs(F.query(col(`events/${id}/registrations`), F.where('code', '==', code)))).docs[0];
+      }
+      if (!snap?.exists()) fail(404, 'No registration matches this ticket.');
+      const r = snap.data(), prof = await profile(r.user_id);
+      const attendee = { ...card(r, prof?.avatar || null), checked_in_at: r.checked_in_at || null };
+      if (r.checked_in_at) return { status: 'already', attendee };
+      attendee.checked_in_at = sqlNow();
+      await F.updateDoc(snap.ref, { checked_in_at: attendee.checked_in_at, checked_in_by: u.id });
+      return { status: 'checked_in', attendee };
+    }],
+    ['DELETE', R('/events/:id/checkin/:id'), async (q, b, [id, uid], u) => {
+      await live();
+      const e = events.get(id) || fail(404, 'Event not found.');
+      if (!canManageEvent(u, e)) fail(403, 'Only the event’s organisers can check people in.');
+      await F.updateDoc(d(`events/${id}/registrations/${uid}`), { checked_in_at: null, checked_in_by: null });
       return { ok: true };
     }],
     ['POST', R('/hubs/:id/join'), async (q, b, [id], u) => {

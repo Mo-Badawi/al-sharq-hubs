@@ -371,14 +371,16 @@ app.get('/api/events', (req, res) => {
 app.get('/api/events/:id', (req, res) => {
   const ev = one(`${EVENT_SELECT} WHERE e.id=?`, Number(req.params.id));
   if (!ev) fail(404, 'Event not found.');
-  const registered = !!one('SELECT 1 x FROM registrations WHERE event_id=? AND user_id=?', ev.id, req.user.id);
+  const mine = one('SELECT code, checked_in_at FROM registrations WHERE event_id=? AND user_id=?', ev.id, req.user.id), registered = !!mine;
+  if (mine && !mine.code) { mine.code = ticketCode(); run('UPDATE registrations SET code=? WHERE event_id=? AND user_id=?', mine.code, ev.id, req.user.id); }
+  const ticket = mine ? { code: mine.code, checked_in_at: mine.checked_in_at || null } : null;
   const canManage = canManageEvent(req.user, ev);
   // The attend link is shared with people once they register (and with the hub's managers).
   if (!registered && !canManage) { ev.has_attend_link = !!ev.attend_link; ev.attend_link = null; }
-  const attendees = canManage ? all(`SELECT u.id,u.name,u.email,u.phone,r.created_at, ${AVATAR_URL} AS avatar_url FROM registrations r
+  const attendees = canManage ? all(`SELECT u.id,u.name,u.email,u.phone,r.created_at,r.checked_in_at, ${AVATAR_URL} AS avatar_url FROM registrations r
      JOIN users u ON u.id=r.user_id WHERE r.event_id=? ORDER BY r.created_at`, ev.id) : undefined;
   const coordinator = one(`SELECT u.name,u.email, ${AVATAR_URL} AS avatar_url FROM hubs h JOIN users u ON u.id=h.coordinator_id WHERE h.id=?`, ev.hub_id) || null;
-  res.json({ event: ev, registered, canManage, attendees, coordinator });
+  res.json({ event: ev, registered, ticket, canManage, attendees, coordinator });
 });
 
 app.get('/api/events/:id/poster', (req, res) => {
@@ -398,7 +400,41 @@ app.post('/api/events/:id/register', (req, res) => {
       !one("SELECT 1 x FROM memberships WHERE user_id=? AND hub_id=? AND status='approved'", req.user.id, ev.hub_id))
     fail(403, 'This event is for hub members only. Request to join the hub first.');
   if (ev.capacity && ev.registered_count >= ev.capacity) fail(400, 'Sorry, this event is full.');
-  run('INSERT OR IGNORE INTO registrations (event_id,user_id) VALUES (?,?)', ev.id, req.user.id);
+  run('INSERT OR IGNORE INTO registrations (event_id,user_id,code) VALUES (?,?,?)', ev.id, req.user.id, ticketCode());
+  res.json({ ok: true });
+});
+// ---------- check-in (the event's hub managers and initiative leads) ----------
+
+// Ticket codes: 8 characters without look-alikes (no 0/O, 1/I/L). The QR holds "ASH1:<event id>:<code>".
+const TICKET_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const ticketCode = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), x => TICKET_ABC[x % TICKET_ABC.length]).join('');
+function readTicket(raw, eventId) {
+  const s = String(raw || '').trim(), m = s.match(/^ASH1:([^:]+):([A-Za-z0-9]+)$/);
+  if (m && m[1] !== String(eventId)) fail(400, 'This ticket is for a different event.');
+  const code = (m ? m[2] : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 8) fail(400, 'That is not a valid ticket code.');
+  return code;
+}
+const CHECKIN_SELECT = `SELECT u.id,u.name,u.email,u.phone, ${AVATAR_URL} AS avatar_url, r.checked_in_at FROM registrations r JOIN users u ON u.id=r.user_id`;
+function checkinEvent(req) {
+  const ev = one(`${EVENT_SELECT} WHERE e.id=?`, Number(req.params.id));
+  if (!ev) fail(404, 'Event not found.');
+  if (!canManageEvent(req.user, ev)) fail(403, 'Only the event’s organisers can check people in.');
+  return ev;
+}
+app.post('/api/events/:id/checkin', (req, res) => {
+  const ev = checkinEvent(req), b = req.body || {};
+  const attendee = b.user_id ? one(`${CHECKIN_SELECT} WHERE r.event_id=? AND r.user_id=?`, ev.id, Number(b.user_id))
+    : one(`${CHECKIN_SELECT} WHERE r.event_id=? AND r.code=?`, ev.id, readTicket(b.code, ev.id));
+  if (!attendee) fail(404, 'No registration matches this ticket.');
+  if (attendee.checked_in_at) return res.json({ status: 'already', attendee });
+  attendee.checked_in_at = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  run('UPDATE registrations SET checked_in_at=?, checked_in_by=? WHERE event_id=? AND user_id=?', attendee.checked_in_at, req.user.id, ev.id, attendee.id);
+  res.json({ status: 'checked_in', attendee });
+});
+app.delete('/api/events/:id/checkin/:uid', (req, res) => {
+  const ev = checkinEvent(req);
+  run('UPDATE registrations SET checked_in_at=NULL, checked_in_by=NULL WHERE event_id=? AND user_id=?', ev.id, Number(req.params.uid));
   res.json({ ok: true });
 });
 app.delete('/api/events/:id/register', (req, res) => {

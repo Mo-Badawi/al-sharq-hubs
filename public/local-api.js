@@ -14,6 +14,17 @@
   };
 
   const sqlNow = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
+  // Ticket codes: 8 characters without look-alikes (no 0/O, 1/I/L). The QR holds "ASH1:<event id>:<code>".
+  const TICKET_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const ticketCode = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), x => TICKET_ABC[x % TICKET_ABC.length]).join('');
+  function readTicket(raw, eventId) {
+    const s = String(raw || '').trim(), m = s.match(/^ASH1:([^:]+):([A-Za-z0-9]+)$/);
+    if (m && m[1] !== String(eventId)) fail(400, 'This ticket is for a different event.');
+    const code = (m ? m[2] : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (code.length !== 8) fail(400, 'That is not a valid ticket code.');
+    return code;
+  }
+
   const toSql = d => new Date(d).toISOString().slice(0, 19).replace('T', ' ');
   const str = (v, max = 2000) => (v == null ? null : String(v).trim().slice(0, max) || null);
   const hex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, '0')).join('');
@@ -322,12 +333,14 @@
     }],
     ['GET', /^\/events\/(\d+)$/, (q, b, [id], u) => {
       const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.'), manage = canManageEvent(u, e);
-      const registered = db.registrations.some(r => r.event_id === id && r.user_id === u.id);
+      const mine = db.registrations.find(r => r.event_id === id && r.user_id === u.id), registered = !!mine;
+      if (mine && !mine.code) { mine.code = ticketCode(); save(); }
+      const ticket = mine ? { code: mine.code, checked_in_at: mine.checked_in_at || null } : null;
       const ev = eventRow(e);
       if (!registered && !manage) { ev.has_attend_link = !!ev.attend_link; ev.attend_link = null; }
       const c = user(hubById(e.hub_id).coordinator_id);
-      return { event: ev, registered, canManage: manage,
-        attendees: manage ? db.registrations.filter(r => r.event_id === id).map(r => ({ ...card(user(r.user_id)), created_at: r.created_at })) : undefined,
+      return { event: ev, registered, ticket, canManage: manage,
+        attendees: manage ? db.registrations.filter(r => r.event_id === id).map(r => ({ ...card(user(r.user_id)), created_at: r.created_at, checked_in_at: r.checked_in_at || null })) : undefined,
         coordinator: c ? card(c) : null };
     }],
     ['GET', /^\/leaderboard$/, () => ({ rules: { perEvent: POINTS_PER_EVENT, perAttendee: POINTS_PER_ATTENDEE }, hubs: hubScores() })],
@@ -337,11 +350,29 @@
       if (e.members_only && !canManage(u, e.hub_id) && !db.memberships.some(m => m.user_id === u.id && m.hub_id === e.hub_id && m.status === 'approved'))
         fail(403, 'This event is for hub members only. Request to join the hub first.');
       if (e.capacity && regCount(id) >= e.capacity) fail(400, 'Sorry, this event is full.');
-      if (!db.registrations.some(r => r.event_id === id && r.user_id === u.id)) db.registrations.push({ event_id: id, user_id: u.id, created_at: sqlNow() });
+      if (!db.registrations.some(r => r.event_id === id && r.user_id === u.id)) db.registrations.push({ event_id: id, user_id: u.id, created_at: sqlNow(), code: ticketCode() });
       return { ok: true };
     }],
     ['DELETE', /^\/events\/(\d+)\/register$/, (q, b, [id], u) => {
       db.registrations = db.registrations.filter(r => !(r.event_id === id && r.user_id === u.id)); return { ok: true };
+    }],
+    ['POST', /^\/events\/(\d+)\/checkin$/, (q, b, [id], u) => {
+      const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
+      if (!canManageEvent(u, e)) fail(403, 'Only the event’s organisers can check people in.');
+      const regs = db.registrations.filter(r => r.event_id === id);
+      const r = b.user_id ? regs.find(x => x.user_id === Number(b.user_id)) : (code => regs.find(x => x.code === code))(readTicket(b.code, id));
+      if (!r) fail(404, 'No registration matches this ticket.');
+      const attendee = { ...card(user(r.user_id)), checked_in_at: r.checked_in_at || null };
+      if (r.checked_in_at) return { status: 'already', attendee };
+      r.checked_in_at = attendee.checked_in_at = sqlNow(); r.checked_in_by = u.id;
+      return { status: 'checked_in', attendee };
+    }],
+    ['DELETE', /^\/events\/(\d+)\/checkin\/(\d+)$/, (q, b, [id, uid], u) => {
+      const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
+      if (!canManageEvent(u, e)) fail(403, 'Only the event’s organisers can check people in.');
+      const r = db.registrations.find(x => x.event_id === id && x.user_id === uid);
+      if (r) { r.checked_in_at = null; r.checked_in_by = null; }
+      return { ok: true };
     }],
     ['POST', /^\/hubs\/(\d+)\/join$/, (q, b, [id], u) => {
       hubById(id) || fail(404, 'Hub not found.');

@@ -114,6 +114,9 @@ const ICONS = {
   linkedin: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 10.5V16M8 7.5v.01M12 16v-5.5M12 13a2.5 2.5 0 0 1 5 0v3"/>',
   whatsapp: '<path d="M4 20l1.3-4A8 8 0 1 1 8.2 19z"/><path d="M9.5 9c0 3 2.5 5.5 5.5 5.5l1-1.5-2-1-1 .8a4 4 0 0 1-2-2l.8-1-1-2z"/>',
   telegram: '<path d="M21 4 3 11l6 2 2 6 3-4 5 4z"/><path d="m9 13 8-6"/>',
+  qr: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>',
+  scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
   rocket: '<path d="M5 15c-1.5 1.5-2 4.5-2 6 1.5 0 4.5-.5 6-2"/><path d="M9 15 6 12c1.5-4.5 5.5-9 13-9 0 7.5-4.5 11.5-9 13z"/><circle cx="14.5" cy="9.5" r="1.5"/>',
   star: '<path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/>',
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
@@ -227,7 +230,7 @@ function toast(msg, type = 'ok') {
   Sound.play(type === 'error' ? 'error' : type === 'info' ? 'tap' : 'success');
   setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, 3200);
 }
-function modal(title, html, onMount, { wide = false } = {}) {
+function modal(title, html, onMount, { wide = false, onClose = null } = {}) {
   const m = $('#modal');
   const lastFocus = document.activeElement;
   m.innerHTML = `<div class="modal-box ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
@@ -237,11 +240,13 @@ function modal(title, html, onMount, { wide = false } = {}) {
   document.body.classList.add('modal-open');
   Sound.play('open');
   const close = () => {
+    if (m.hidden) return;
     m.hidden = true; m.innerHTML = ''; document.body.classList.remove('modal-open');
-    document.removeEventListener('keydown', onKey); lastFocus?.focus?.(); Sound.play('close');
+    document.removeEventListener('keydown', onKey); window.removeEventListener('hashchange', close); onClose?.(); lastFocus?.focus?.(); Sound.play('close');
   };
   const onKey = e => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', onKey);
+  if (onClose) window.addEventListener('hashchange', close);
   $('.x', m).onclick = close;
   m.onclick = e => { if (e.target === m) close(); };
   const box = $('.modal-box', m);
@@ -1019,12 +1024,18 @@ routes.events = async (_, query) => {
 };
 
 routes.event = async id => {
-  const { event: e, registered, canManage, attendees, coordinator } = await api('/events/' + id);
+  const { event: e, registered, ticket, canManage, attendees, coordinator } = await api('/events/' + id);
   NAV.up = '#/hub/' + e.hub_id;
   const past = isPast(e.starts_at), full = e.capacity && e.registered_count >= e.capacity;
   const spots = e.capacity ? Math.max(0, e.capacity - e.registered_count) : null;
-  const action = past ? `<button class="btn block" disabled>${esc(t('This event has ended'))}</button>`
-    : registered ? `<div class="notice ok">${ic('check')}${esc(t('You’re registered. See you there!'))}</div>
+  // the ticket stays on screen until the event is over (its end, or 12 hours after the start)
+  const over = Date.now() > (e.ends_at ? toDate(e.ends_at).getTime() : toDate(e.starts_at).getTime() + 12 * 3600e3);
+  const checkedIn = ticket?.checked_in_at
+    ? `<div class="notice ok">${ic('check')}<span>${esc(t('You’re checked in. Welcome!'))} <bdi class="muted">${esc(fmtTime(ticket.checked_in_at))}</bdi></span></div>` : '';
+  const ticketBtn = ticket?.code && !ticket.checked_in_at && !over
+    ? `<button class="btn block" id="ticketBtn">${ic('qr')}${esc(t('Show my ticket'))}</button>` : '';
+  const action = past ? `${checkedIn}${ticketBtn}<button class="btn block ${ticketBtn ? 'ghost' : ''}" disabled>${esc(t(over ? 'This event has ended' : 'Registration is closed'))}</button>`
+    : registered ? `<div class="notice ok">${ic('check')}${esc(t('You’re registered. See you there!'))}</div>${checkedIn}${ticketBtn}
         ${e.attend_link ? `<a class="btn block" href="${esc(e.attend_link)}" target="_blank" rel="noopener noreferrer">${ic('external')}${esc(t('Open the link to attend'))}</a>` : ''}
         <button class="btn block outline" id="ics">${ic('calplus')}${esc(t('Add to calendar'))}</button>
         <button class="btn block ghost danger-text" id="unreg">${esc(t('Cancel my registration'))}</button>`
@@ -1070,11 +1081,16 @@ routes.event = async id => {
         <a class="link-row small" href="mailto:${esc(coordinator.email)}">${ic('mail')}${esc(coordinator.email)}</a></div></div></div>` : ''}
     </aside>
   </div>
-  ${canManage ? `<section class="section"><div class="section-head"><h2>${esc(t('Registrations'))} <span class="tab-count">${attendees.length}</span></h2>
-      ${attendees.length ? `<button class="btn ghost sm" id="csv">${ic('download')}${esc(t('Export CSV'))}</button>` : ''}</div>
-    ${attendees.length ? `<div class="list">${attendees.map(a => `<div class="card person-row">${avatar(a)}<div class="grow"><b>${esc(a.name)}</b>
-      <div class="small muted">${esc(a.email)}${a.phone ? ' · ' + esc(a.phone) : ''}</div></div><span class="small muted">${esc(fmtShort(a.created_at))}</span></div>`).join('')}</div>`
+  ${canManage ? `<section class="section" id="regs"><div class="section-head"><h2>${esc(t('Registrations'))} <span class="tab-count">${attendees.length}</span></h2>
+      ${attendees.length ? `<div class="row"><button class="btn sm" id="scanBtn">${ic('scan')}${esc(t('Scan tickets'))}</button>
+        <button class="btn ghost sm" id="csv">${ic('download')}${esc(t('Export CSV'))}</button></div>` : ''}</div>
+    ${attendees.length ? `<div class="checkin-bar"><span class="pill ok" id="ciCount"></span>
+        <div class="search-input">${ic('search')}<input class="input" type="search" id="regSearch" placeholder="${esc(t('Find a person…'))}" aria-label="${esc(t('Find a person…'))}" autocomplete="off" /></div></div>
+      <div class="list" id="regList"></div>`
       : empty(esc(t('No registrations yet.')), 'users')}</section>` : ''}`;
+  if (canManage && attendees.length) bindCheckinList(id, attendees);
+  $('#ticketBtn')?.addEventListener('click', () => showTicket(e, ticket));
+  $('#scanBtn')?.addEventListener('click', () => scanTickets(e, attendees));
 
   $('#reg')?.addEventListener('click', ev => withBusy(ev.currentTarget, async () => {
     try {
@@ -1102,11 +1118,129 @@ routes.event = async id => {
     await api('/events/' + id, { method: 'DELETE' }); toast(t('Event deleted')); location.hash = '#/hub/' + e.hub_id;
   });
   $('#csv')?.addEventListener('click', () => {
-    const rows = [['Name', 'Email', 'Phone', 'Registered at'], ...attendees.map(a => [a.name, a.email, a.phone || '', a.created_at])];
+    const rows = [['Name', 'Email', 'Phone', 'Registered at', 'Checked in at'], ...attendees.map(a => [a.name, a.email, a.phone || '', a.created_at, a.checked_in_at || ''])];
     const csv = '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
     downloadFile(csv, `${e.title.replace(/[^\w\- ]+/g, '').trim() || 'event'} - registrations.csv`, 'text/csv');
   });
 };
+// ---------- QR tickets and check-in ----------
+const loadScript = src => (loadScript.cache ||= {})[src] ||= new Promise((ok, no) => {
+  const el = document.createElement('script'); el.src = src; el.onload = ok; el.onerror = () => { delete loadScript.cache[src]; no(new Error(t('Could not load the scanner. Check your connection.'))); };
+  document.head.appendChild(el);
+});
+const ticketText = (e, code) => `ASH1:${e.id}:${code}`;
+const prettyCode = c => String(c || '').replace(/^(.{4})(.{4})$/, '$1-$2');
+async function showTicket(e, ticket) {
+  await loadScript('vendor/qrcode.min.js');
+  const q = window.qrcode(0, 'M'); q.addData(ticketText(e, ticket.code)); q.make();
+  modal(t('My ticket'), `<div class="ticket">
+      <div class="ticket-qr" role="img" aria-label="${esc(t('Ticket QR code'))}">${q.createSvgTag({ cellSize: 8, margin: 2, scalable: true })}</div>
+      <b class="ticket-code" dir="ltr">${esc(prettyCode(ticket.code))}</b>
+      <div class="ticket-who">${avatar(ME.user, 'sm')}<div><b>${esc(ME.user.name)}</b><div class="small muted">${esc(e.title)}</div></div></div>
+      <p class="small muted center">${esc(fmtDay(e.starts_at))} · <bdi>${esc(fmtTime(e.starts_at))}</bdi></p>
+      <p class="hint center">${ic('info')} ${esc(t('Show this at the door to check in. Turn your screen brightness up if it does not scan.'))}</p>
+    </div>`);
+}
+// The organisers' list: check people in by hand, undo, search.
+function bindCheckinList(eventId, attendees) {
+  let q = '';
+  const draw = () => {
+    const n = attendees.filter(a => a.checked_in_at).length;
+    $('#ciCount').innerHTML = `${ic('check')}${esc(t('Checked in: {n} of {total}', { n, total: attendees.length }))}`;
+    const f = fold(q), list = attendees.filter(a => !f || fold(a.name).includes(f) || fold(a.email).includes(f));
+    $('#regList').innerHTML = list.length ? list.map(a => `<div class="card person-row ${a.checked_in_at ? 'is-in' : ''}">${avatar(a)}<div class="grow"><b>${esc(a.name)}</b>
+      <div class="small muted">${esc(a.email)}${a.phone ? ' · ' + esc(a.phone) : ''}</div></div>
+      <div class="row-actions">${a.checked_in_at
+        ? `<span class="pill ok">${ic('check')}${esc(t('Checked in'))} <bdi>${esc(fmtTime(a.checked_in_at))}</bdi></span>
+           <button class="icon-btn sm" data-uncheck="${esc(a.id)}" aria-label="${esc(t('Undo check-in'))}" title="${esc(t('Undo check-in'))}">${ic('undo')}</button>`
+        : `<button class="btn sm outline" data-checkin="${esc(a.id)}">${ic('check')}${esc(t('Check in'))}</button>`}</div></div>`).join('')
+      : `<p class="muted center">${esc(t('No one matches your search.'))}</p>`;
+    $$('[data-checkin]').forEach(b => b.onclick = () => withBusy(b, async () => {
+      try {
+        const r = await api(`/events/${eventId}/checkin`, { method: 'POST', body: { user_id: b.dataset.checkin } });
+        const a = attendees.find(x => String(x.id) === b.dataset.checkin); if (a) a.checked_in_at = r.attendee.checked_in_at;
+        Sound.play('success'); draw();
+      } catch (err) { toast(err.message, 'error'); }
+    }));
+    $$('[data-uncheck]').forEach(b => b.onclick = async () => {
+      const a = attendees.find(x => String(x.id) === b.dataset.uncheck);
+      if (!(await confirmDialog(t('Undo the check-in for {name}?', { name: a?.name || '' }), { confirmText: t('Undo check-in') }))) return;
+      try { await api(`/events/${eventId}/checkin/${b.dataset.uncheck}`, { method: 'DELETE' }); if (a) a.checked_in_at = null; draw(); }
+      catch (err) { toast(err.message, 'error'); }
+    });
+  };
+  $('#regSearch').oninput = ev => { q = ev.target.value; draw(); };
+  bindCheckinList.redraw = draw;
+  draw();
+}
+// The door scanner: camera (BarcodeDetector where the browser has it, else jsQR) plus a typed-code fallback.
+function scanTickets(e, attendees) {
+  let stream = null, stopped = false, busy = false, last = { text: '', at: 0 }, timer = null;
+  const stop = () => { stopped = true; clearTimeout(timer); stream?.getTracks().forEach(tr => tr.stop()); bindCheckinList.redraw?.(); };
+  modal(t('Scan tickets'), `<div class="scanner">
+      <div class="scan-view"><video id="scanVideo" playsinline muted></video><div class="scan-frame" aria-hidden="true"></div>
+        <div class="scan-msg" id="scanMsg">${esc(t('Starting the camera…'))}</div></div>
+      <div class="scan-result" id="scanResult" aria-live="polite"></div>
+      <form class="scan-code" id="codeForm"><input name="code" required autocomplete="off" autocapitalize="characters" spellcheck="false" dir="ltr"
+          placeholder="${esc(t('Or type the code, e.g. K7P2-9XQM'))}" aria-label="${esc(t('Ticket code'))}" />
+        <button class="btn">${esc(t('Check in'))}</button></form>
+      <p class="small muted center" id="scanCount"></p></div>`, async box => {
+    const video = $('#scanVideo', box), msg = $('#scanMsg', box), res = $('#scanResult', box);
+    const countNow = () => { $('#scanCount', box).textContent = t('Checked in: {n} of {total}', { n: attendees.filter(a => a.checked_in_at).length, total: attendees.length }); };
+    countNow();
+    const show = (kind, html) => { res.className = 'scan-result ' + kind; res.innerHTML = html; };
+    // A ticket held in front of the camera is read once; it can be read again after it has been out of view for 3 seconds.
+    const handle = async (text, fromCamera = false) => {
+      if (busy || stopped) return;
+      if (fromCamera && text === last.text) { last.at = Date.now(); return; }
+      busy = true; if (fromCamera) last = { text, at: Date.now() };
+      try {
+        const r = await api(`/events/${e.id}/checkin`, { method: 'POST', body: { code: text } });
+        const a = attendees.find(x => String(x.id) === String(r.attendee.id)); if (a) a.checked_in_at = r.attendee.checked_in_at;
+        const who = `${avatar(r.attendee)}<div class="grow"><b>${esc(r.attendee.name)}</b><div class="small">${esc(r.attendee.email || '')}</div></div>`;
+        if (r.status === 'already') { show('warn', `${who}<span class="pill warn">${ic('alert')}${esc(t('Already checked in'))} <bdi>${esc(fmtTime(r.attendee.checked_in_at))}</bdi></span>`); Sound.play('error'); navigator.vibrate?.([60, 60, 60]); }
+        else { show('ok', `${who}<span class="pill ok">${ic('check')}${esc(t('Checked in'))}</span>`); Sound.play('success'); navigator.vibrate?.(80); }
+        countNow();
+      } catch (err) { show('bad', `${ic('x')}<b class="grow">${esc(err.message)}</b>`); Sound.play('error'); navigator.vibrate?.([120, 60, 120]); }
+      finally { busy = false; }
+    };
+    $('#codeForm', box).onsubmit = ev => { ev.preventDefault(); const f = ev.target.code; handle(f.value); f.value = ''; f.focus(); };
+    // camera
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('no camera');
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      if (stopped) { stream.getTracks().forEach(tr => tr.stop()); return; }
+      video.srcObject = stream; await video.play(); msg.hidden = true;
+    } catch {
+      msg.textContent = t('The camera is not available. Allow camera access, or type the ticket code below.');
+      box.querySelector('.scan-view').classList.add('off'); return;
+    }
+    let detect;
+    if ('BarcodeDetector' in window && (await window.BarcodeDetector.getSupportedFormats?.().catch(() => []) || []).includes('qr_code')) {
+      const bd = new window.BarcodeDetector({ formats: ['qr_code'] });
+      detect = async () => (await bd.detect(video))[0]?.rawValue;
+    } else {
+      try { await loadScript('vendor/jsqr.min.js'); } catch (err) { msg.hidden = false; msg.textContent = err.message; return; }
+      const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
+      detect = async () => {
+        const w = video.videoWidth, h = video.videoHeight; if (!w) return null;
+        const k = Math.min(1, 640 / Math.max(w, h)); cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+        cx.drawImage(video, 0, 0, cv.width, cv.height);
+        return window.jsQR(cx.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height, { inversionAttempts: 'dontInvert' })?.data;
+      };
+    }
+    const tick = async () => {
+      if (stopped) return;
+      try {
+        const text = await detect();
+        if (text) await handle(text, true);
+        else if (last.text && Date.now() - last.at > 3000) last = { text: '', at: 0 };
+      } catch { /* frame not ready */ }
+      timer = setTimeout(tick, 180);
+    };
+    tick();
+  }, { wide: true, onClose: stop });
+}
 function downloadFile(content, filename, type) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([content], { type }));

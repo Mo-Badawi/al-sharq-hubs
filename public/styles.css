@@ -745,3 +745,32 @@ a.pill:hover { filter: brightness(1.1); }
 [dir="rtl"] input[type="url"], [dir="rtl"] input[type="email"], [dir="rtl"] input[type="tel"],
 [dir="rtl"] input[inputmode="url"], [dir="rtl"] input[name="instagram"] { direction: ltr; text-align: right; }
 [dir="rtl"] input[type="url"]:placeholder-shown, [dir="rtl"] input[inputmode="url"]:placeholder-shown { direction: rtl; }
+
+/* ---------- QR tickets and check-in ---------- */
+.checkin-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 12px; }
+.checkin-bar .search-input { flex: 1 1 220px; max-width: 360px; min-width: 0; }
+.checkin-bar .pill { font-size: .85rem; padding: 5px 12px; }
+.person-row.is-in { border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
+.ticket { display: grid; gap: 12px; justify-items: center; }
+.ticket-qr { width: min(280px, 100%); aspect-ratio: 1; background: #fff; border-radius: 16px; padding: 10px; box-shadow: 0 2px 12px rgba(0,0,0,.12); }
+.ticket-qr svg { width: 100%; height: 100%; display: block; }
+.ticket-qr svg path, .ticket-qr svg rect[fill="black"] { fill: #111; }
+.ticket-code { font-size: 1.35rem; letter-spacing: .14em; font-variant-numeric: tabular-nums; }
+.ticket-who { display: flex; align-items: center; gap: 10px; }
+.ticket .hint { display: flex; gap: 6px; align-items: flex-start; max-width: 340px; }
+.scanner { display: grid; gap: 12px; }
+.scan-view { position: relative; aspect-ratio: 4 / 3; max-height: 60vh; width: 100%; background: #111; border-radius: 16px; overflow: hidden; }
+.scan-view video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.scan-frame { position: absolute; inset: 14% 22%; border: 3px solid rgba(255,255,255,.9); border-radius: 18px; box-shadow: 0 0 0 999px rgba(0,0,0,.35); pointer-events: none; }
+.scan-view.off .scan-frame { display: none; }
+.scan-msg { position: absolute; inset: auto 12px 12px; color: #fff; background: rgba(0,0,0,.55); padding: 8px 12px; border-radius: 10px; font-size: .9rem; text-align: center; }
+.scan-view.off .scan-msg { inset: 50% 16px auto; transform: translateY(-50%); }
+.scan-result { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 14px; border-radius: 14px; border: 1px dashed var(--line); }
+.scan-result:empty { display: none; }
+.scan-result.ok { background: var(--ok-soft); border: 1px solid var(--ok); }
+.scan-result.warn { background: var(--warn-soft); border: 1px solid var(--warn); }
+.scan-result.bad { background: var(--danger-soft); border: 1px solid var(--danger); color: var(--danger); }
+.scan-code { display: flex; gap: 8px; }
+.scan-code input { flex: 1; min-width: 0; }
+.scan-code input:not(:placeholder-shown) { text-transform: uppercase; letter-spacing: .08em; }
+@media (max-width: 420px) { .scan-frame { inset: 12% 12%; } .scan-result { flex-wrap: wrap; } }

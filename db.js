@@ -117,6 +117,7 @@ function ensureColumns(table, cols) {
 ensureColumns('users', [['city', 'TEXT'], ['bio', 'TEXT'], ['avatar', 'TEXT'], ['settings', 'TEXT'], ['updated_at', "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'"]]);
 ensureColumns('hubs', [['created_by', 'INTEGER'], ['lead_tags', 'TEXT'], ['name_ar', 'TEXT']]);
 ensureColumns('memberships', [['tags', 'TEXT']]);
+ensureColumns('registrations', [['code', 'TEXT'], ['checked_in_at', 'TEXT'], ['checked_in_by', 'INTEGER']]);
 ensureColumns('events', [['initiative_id', 'INTEGER REFERENCES initiatives(id) ON DELETE SET NULL']]);
 ensureColumns('events', [['attend_link', 'TEXT'], ['poster', 'TEXT'], ['ends_at', 'TEXT'], ['updated_at', "TEXT NOT NULL DEFAULT '1970-01-01 00:00:00'"]]);
 

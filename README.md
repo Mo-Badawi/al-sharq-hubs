@@ -20,6 +20,8 @@ Member lists are private. Only admins and that hub's coordinator can see them. E
 
 **Initiatives:** each hub can run ongoing initiatives (for example *Pal History* or *Our Story*). An initiative has its own page with a logo, description, Instagram and other links (website, YouTube, TikTok, X, Facebook, LinkedIn, WhatsApp, Telegram), and lists its events. When creating an event, coordinators can pick which initiative it belongs to. The hub's coordinators and admins manage initiatives; everyone signed in can see them. Each initiative can have up to 5 **initiative leads**, picked by the hub's coordinators: a lead can edit that initiative's details and create, edit and delete its events (and see who registered), but cannot manage the hub's members, other events, or who the leads are.
 
+**QR check-in:** everyone who registers for an event gets a ticket: a QR code with a short backup code (like `K7P2-9XQM`), under **Show my ticket** on the event page. At the door, the event's organisers (the hub's coordinators, admins and the initiative's leads) press **Scan tickets** and point their phone camera at each ticket. The scanner shows who it is and whether they were already checked in, and it also accepts the code typed by hand. Organisers can also check people in, or undo it, straight from the registrations list, which shows how many have arrived and can be searched. Members see "You're checked in" on the event page, and the CSV export includes the check-in time. A ticket only works for its own event.
+
 **Roles inside a hub:** coordinators can give members (and themselves) one or more role tags, such as *Social media* or *Session mentor*, and filter the member list by role.
 
 **Activity score (leaderboard):** a hub gets **10 points for every event it has held**, plus **1 point for every person who attended** a past event. Upcoming events add points once they have happened, so nobody can climb the ranking by posting events that never take place. You can change both values at the top of `server.js`.
@@ -105,7 +107,7 @@ public/       Frontend (plain HTML, CSS and JS)
   app.js      Single-page app (routing, screens, forms)
   firebase-api.js     Backend on Firebase Auth + Firestore
   firebase-config.js  Firebase project settings (public by design)
-  vendor/     Bundled Firebase SDK (Apache-2.0)
+  vendor/     Bundled Firebase SDK (Apache-2.0), QR code maker (qrcode-generator, MIT) and QR reader (jsQR, Apache-2.0)
   i18n.js     Arabic and Turkish translations
   sound.js    Sound effects (Web Audio, no audio files)
   local-api.js  Offline demo backend (used only when no Firebase config is present)

@@ -216,14 +216,25 @@ service cloud.firestore {
         allow read: if (signedIn() && me() == r) || managesEv(get(eventPath(e)).data);
         allow create: if active() && me() == r
           && request.resource.data.user_id == r && request.resource.data.event_id == e
-          && request.resource.data.keys().hasOnly(['user_id', 'event_id', 'hub_id', 'name', 'email', 'phone', 'country', 'created_at'])
+          && request.resource.data.keys().hasOnly(['user_id', 'event_id', 'hub_id', 'name', 'email', 'phone', 'country', 'created_at', 'code'])
+          && ticketOk(request.resource.data.get('code', null))
           && canRegister(e, get(eventPath(e)).data);
+        // a registration made before tickets existed gets its code once, from its owner;
+        // the event's managers check people in (and can undo it)
+        allow update: if (signedIn() && me() == r && !('code' in resource.data)
+            && changedOnly(['code']) && ticketOk(request.resource.data.code) && request.resource.data.code != null)
+          || (managesEv(get(eventPath(e)).data) && changedOnly(['checked_in_at', 'checked_in_by'])
+            && (request.resource.data.checked_in_at == null
+              ? request.resource.data.get('checked_in_by', null) == null
+              : (request.resource.data.checked_in_at is string && request.resource.data.checked_in_at.size() <= 30
+                && request.resource.data.checked_in_by == me())));
         allow delete: if (signedIn() && me() == r
             && getAfter(eventPath(e)).data.registered_count == get(eventPath(e)).data.registered_count - 1)
           || managesEv(get(eventPath(e)).data);
       }
     }
 
+    function ticketOk(c) { return c == null || (c is string && c.size() == 8); }
     function canRegister(e, ev) {
       return ev.start_ms > request.time.toMillis()
         && getAfter(eventPath(e)).data.registered_count == ev.registered_count + 1
