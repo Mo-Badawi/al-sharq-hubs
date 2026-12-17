@@ -82,6 +82,13 @@ CREATE TABLE IF NOT EXISTS initiatives (
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- initiative leads: people who run one initiative and its events
+CREATE TABLE IF NOT EXISTS initiative_leads (
+  initiative_id INTEGER NOT NULL REFERENCES initiatives(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (initiative_id, user_id)
+);
+
 -- co-coordinators: people who manage a hub alongside its coordinator
 CREATE TABLE IF NOT EXISTS hub_co (
   hub_id INTEGER NOT NULL REFERENCES hubs(id) ON DELETE CASCADE,

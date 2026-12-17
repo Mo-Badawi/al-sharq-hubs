@@ -147,6 +147,9 @@
   const isStaff = u => isAdmin(u) || u?.role === 'coordinator';
   const leads = (u, h) => !!u && !!h && (h.coordinator_id === u.id || (h.co_ids || []).includes(u.id));
   const canManage = (u, hubId) => !!u && (isAdmin(u) || leads(u, hubs.get(hubId)));
+  // Initiative leads run their own initiative and its events.
+  const leadsInit = (u, iid) => !!u && !!iid && !!inits?.get(iid)?.lead_ids?.includes(u.id);
+  const canManageEvent = (u, e) => canManage(u, e.hub_id) || leadsInit(u, e.initiative_id);
   const needAdmin = u => (isAdmin(u) ? u : fail(403, 'Admins only.'));
   const needSuper = u => (isSuper(u) ? u : fail(403, 'Super admins only.'));
 
@@ -262,10 +265,21 @@
     return { name, description: str(b.description, 3000), instagram: str(b.instagram, 100)?.replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/\/$/, '') || null,
       links: initLinks(b.links), logo, order: Number.isInteger(cur.order) ? cur.order : 0 };
   }
+  // Up to 5 leads per initiative; only registered accounts.
+  async function initLeads(ids) {
+    const list = [...new Set((Array.isArray(ids) ? ids : []).map(String))].filter(Boolean);
+    if (list.length > 5) fail(400, 'An initiative can have up to 5 leads.');
+    const people = await Promise.all(list.map(async id => {
+      const s = await F.getDoc(d('directory/' + id));
+      if (!s.exists()) fail(400, 'This person needs to create an account first.');
+      return { id: s.id, name: s.data().name, email: s.data().email };
+    }));
+    return { lead_ids: people.map(x => x.id), leads: people };
+  }
   function initRow(i) {
     const evs = [...events.values()].filter(e => e.initiative_id === i.id);
     return { id: i.id, hub_id: i.hub_id, name: i.name, description: i.description || null, instagram: i.instagram || null,
-      links: i.links || {}, logo_url: i.logo || null, events_count: evs.length, upcoming: evs.filter(e => !isPast(e)).length,
+      links: i.links || {}, logo_url: i.logo || null, lead_ids: i.lead_ids || [], leads: i.leads || [], events_count: evs.length, upcoming: evs.filter(e => !isPast(e)).length,
       past_events: evs.filter(isPast).length, created_at: i.created_at };
   }
   const hubInits = hubId => [...inits.values()].filter(i => i.hub_id === hubId).map(initRow)
@@ -468,6 +482,8 @@
         memberships: mem.map(m => ({ m: m.data(), h: hubs.get(m.data().hub_id) })).filter(x => x.h)
           .map(({ m, h }) => ({ status: m.status, id: h.id, name: h.name, country: h.country, city: h.city, tags: m.tags || [] })),
         coordinating: [...hubs.values()].filter(h => leads(u, h)).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city, tags: (h.lead_tags || {})[u.id] || [] })),
+        leading: [...inits.values()].filter(i => (i.lead_ids || []).includes(u.id))
+          .map(i => ({ id: i.id, name: i.name, logo_url: i.logo || null, hub_id: i.hub_id, hub_name: hubs.get(i.hub_id)?.name || '', country: hubs.get(i.hub_id)?.country || '' })),
         registrations: await withThumbs(myEvents),
       };
     }, true],
@@ -584,7 +600,7 @@
     }],
     ['GET', R('/events/:id'), async (q, b, [id], u) => {
       await live();
-      const e = events.get(id) || fail(404, 'Event not found.'), manage = canManage(u, e.hub_id);
+      const e = events.get(id) || fail(404, 'Event not found.'), manage = canManageEvent(u, e);
       const registered = (await F.getDoc(d(`events/${id}/registrations/${u.id}`))).exists();
       const ev = eventRow(e);
       const [link, poster, attendees, coordProf] = await Promise.all([
@@ -645,8 +661,9 @@
     }],
     ['POST', R('/hubs/:id/events'), async (q, b, [hubId], u) => {
       await live(); hubs.get(hubId) || fail(404, 'Hub not found.');
-      if (!canManage(u, hubId)) fail(403, 'Only this hub’s coordinator or an admin can add events.');
-      const f = { ...eventFields(b), initiative_id: eventInitiative(b, hubId) }, link = safeLink(b.attend_link), poster = await posterParts(b.poster);
+      const iniId = eventInitiative(b, hubId);
+      if (!canManage(u, hubId) && !leadsInit(u, iniId)) fail(403, 'Only this hub’s coordinator or an admin can add events.');
+      const f = { ...eventFields(b), initiative_id: iniId }, link = safeLink(b.attend_link), poster = await posterParts(b.poster);
       const ref = F.doc(col('events'));
       const B = F.writeBatch(db);
       B.set(ref, { hub_id: hubId, ...f, has_attend_link: !!link, has_poster: !!poster, registered_count: 0, created_by: u.id, created_at: sqlNow(), updated_at: sqlNow() });
@@ -658,8 +675,10 @@
     ['PUT', R('/events/:id'), async (q, b, [id], u) => {
       await live();
       const e = events.get(id) || fail(404, 'Event not found.');
-      if (!canManage(u, e.hub_id)) fail(403, 'Not allowed.');
-      const f = { ...eventFields(b), initiative_id: eventInitiative(b, e.hub_id) }, link = safeLink(b.attend_link);
+      if (!canManageEvent(u, e)) fail(403, 'Not allowed.');
+      const iniId = eventInitiative(b, e.hub_id);
+      if (!canManage(u, e.hub_id) && !leadsInit(u, iniId)) fail(403, 'Pick an initiative you lead.');
+      const f = { ...eventFields(b), initiative_id: iniId }, link = safeLink(b.attend_link);
       const B = F.writeBatch(db), upd = { ...f, has_attend_link: !!link, updated_at: sqlNow() };
       if (link) B.set(d(`events/${id}/private/link`), { hub_id: e.hub_id, attend_link: link }); else if (e.has_attend_link) B.delete(d(`events/${id}/private/link`));
       if (b.poster !== undefined) {
@@ -675,7 +694,7 @@
     ['DELETE', R('/events/:id'), async (q, b, [id], u) => {
       await live();
       const e = events.get(id) || fail(404, 'Event not found.');
-      if (!canManage(u, e.hub_id)) fail(403, 'Not allowed.');
+      if (!canManageEvent(u, e)) fail(403, 'Not allowed.');
       const B = batcher(); await queueEventDelete(B, id); await B.commit();
       return { ok: true };
     }],
@@ -777,20 +796,26 @@
       return { ok: true };
     }],
     // Coordinators edit their own hub's details (not its name, country or team).
-    ['GET', R('/hubs/:id/initiatives'), async (q, b, [id]) => { await live(); return hubInits(id); }],
+    ['GET', R('/hubs/:id/initiatives'), async (q, b, [id], u) => {
+      await live(); const all = canManage(u, id);
+      return hubInits(id).map(i => ({ ...i, can_edit: all || leadsInit(u, i.id) }));
+    }],
     ['GET', R('/initiatives/:id'), async (q, b, [id], u) => {
       await live();
       const i = inits.get(id) || fail(404, 'Initiative not found.'), h = hubs.get(i.hub_id) || {};
       const evs = await withThumbs([...events.values()].filter(e => e.initiative_id === id).map(eventRow)
         .sort((a, b) => b.starts_at.localeCompare(a.starts_at)));
-      return { initiative: initRow(i), hub: { id: h.id, name: h.name, country: h.country, city: h.city || null },
-        canManage: canManage(u, i.hub_id), events: evs, siblings: hubInits(i.hub_id).filter(x => x.id !== id) };
+      const leadProfs = await Promise.all((i.leads || []).map(x => profile(x.id)));
+      const row = initRow(i);
+      row.leads = row.leads.map((x, k) => ({ ...x, avatar_url: leadProfs[k]?.avatar || null }));
+      return { initiative: row, hub: { id: h.id, name: h.name, country: h.country, city: h.city || null },
+        canManage: canManage(u, i.hub_id), isLead: leadsInit(u, id), events: evs, siblings: hubInits(i.hub_id).filter(x => x.id !== id) };
     }],
     ['POST', R('/hubs/:id/initiatives'), async (q, b, [hubId], u) => {
       await live(); hubs.get(hubId) || fail(404, 'Hub not found.');
       if (!canManage(u, hubId)) fail(403, 'Not allowed.');
       if ([...inits.values()].filter(i => i.hub_id === hubId).length >= 30) fail(400, 'A hub can have up to 30 initiatives.');
-      const f = await initFields(b);
+      const f = { ...(await initFields(b)), ...(await initLeads(b.lead_ids)) };
       f.order = Math.max(0, ...[...inits.values()].filter(i => i.hub_id === hubId).map(i => i.order || 0)) + 1;
       const ref = F.doc(col('initiatives'));
       await F.setDoc(ref, { hub_id: hubId, ...f, created_by: u.id, created_at: sqlNow(), updated_at: sqlNow() });
@@ -799,9 +824,17 @@
     ['PUT', R('/initiatives/:id'), async (q, b, [id], u) => {
       await live();
       const i = inits.get(id) || fail(404, 'Initiative not found.');
-      if (!canManage(u, i.hub_id)) fail(403, 'Not allowed.');
+      const manager = canManage(u, i.hub_id);
+      if (!manager && !leadsInit(u, id)) fail(403, 'Not allowed.');
       const f = await initFields(b, i);
-      await F.setDoc(d('initiatives/' + id), { hub_id: i.hub_id, ...f, created_by: i.created_by || null, created_at: i.created_at || sqlNow(), updated_at: sqlNow() });
+      if (!manager) {
+        // a lead edits the details only
+        const { name, description, instagram, links, logo } = f;
+        await F.updateDoc(d('initiatives/' + id), { name, description, instagram, links, logo, updated_at: sqlNow() });
+        return { ok: true };
+      }
+      const team = b.lead_ids !== undefined ? await initLeads(b.lead_ids) : { lead_ids: i.lead_ids || [], leads: i.leads || [] };
+      await F.setDoc(d('initiatives/' + id), { hub_id: i.hub_id, ...f, ...team, created_by: i.created_by || null, created_at: i.created_at || sqlNow(), updated_at: sqlNow() });
       return { ok: true };
     }],
     ['DELETE', R('/initiatives/:id'), async (q, b, [id], u) => {

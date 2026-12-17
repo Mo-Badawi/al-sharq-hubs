@@ -134,6 +134,14 @@
   const isPast = e => e.starts_at <= sqlNow();
   const leads = (u, h) => !!u && !!h && (h.coordinator_id === u.id || (h.co_ids || []).includes(u.id));
   const canManage = (u, hubId) => !!u && (isAdmin(u) || leads(u, hubById(hubId)));
+  const leadsInit = (u, iid) => !!u && !!iid && !!db.initiatives.find(i => i.id === iid)?.lead_ids?.includes(u.id);
+  const canManageEvent = (u, e) => canManage(u, e.hub_id) || leadsInit(u, e.initiative_id);
+  function initLeads(ids) {
+    const list = [...new Set((Array.isArray(ids) ? ids : []).map(Number))].filter(Boolean);
+    if (list.length > 5) fail(400, 'An initiative can have up to 5 leads.');
+    list.forEach(id => user(id) || fail(400, 'This person needs to create an account first.'));
+    return list;
+  }
   const regCount = evId => db.registrations.filter(r => r.event_id === evId).length;
   const card = u => u && { id: u.id, name: u.name, email: u.email, phone: u.phone, country: u.country, avatar_url: u.avatar || null };
   const eventRow = e => {
@@ -154,7 +162,9 @@
   }
   const initRow = i => {
     const evs = db.events.filter(e => e.initiative_id === i.id);
+    const leadIds = (i.lead_ids || []).filter(id => user(id));
     return { id: i.id, hub_id: i.hub_id, name: i.name, description: i.description, instagram: i.instagram, links: i.links || {}, logo_url: i.logo || null,
+      lead_ids: leadIds, leads: leadIds.map(id => { const x = user(id); return { id: x.id, name: x.name, email: x.email, avatar_url: x.avatar || null }; }),
       events_count: evs.length, upcoming: evs.filter(e => !isPast(e)).length, past_events: evs.filter(isPast).length, created_at: i.created_at };
   };
   const hubInits = hubId => db.initiatives.filter(i => i.hub_id === hubId).sort((a, b) => (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name)).map(initRow);
@@ -240,6 +250,8 @@
           settings: u.settings, created_at: u.created_at, avatar_url: u.avatar || null },
         memberships: db.memberships.filter(m => m.user_id === u.id).map(m => { const h = hubById(m.hub_id); return { status: m.status, tags: m.tags || [], id: h.id, name: h.name, country: h.country, city: h.city }; }),
         coordinating: db.hubs.filter(h => leads(u, h)).map(h => ({ tags: (h.lead_tags || {})[u.id] || [], id: h.id, name: h.name, country: h.country, city: h.city })),
+        leading: db.initiatives.filter(i => (i.lead_ids || []).includes(u.id)).map(i => ({ id: i.id, name: i.name, logo_url: i.logo || null, hub_id: i.hub_id,
+          hub_name: hubById(i.hub_id)?.name || '', country: hubById(i.hub_id)?.country || '' })),
         registrations: db.registrations.filter(r => r.user_id === u.id).map(r => eventRow(db.events.find(e => e.id === r.event_id)))
           .sort((a, b) => a.starts_at.localeCompare(b.starts_at)),
       };
@@ -309,7 +321,7 @@
       return list.sort((a, b) => (when === 'past' ? -1 : 1) * a.starts_at.localeCompare(b.starts_at)).slice(0, 200);
     }],
     ['GET', /^\/events\/(\d+)$/, (q, b, [id], u) => {
-      const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.'), manage = canManage(u, e.hub_id);
+      const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.'), manage = canManageEvent(u, e);
       const registered = db.registrations.some(r => r.event_id === id && r.user_id === u.id);
       const ev = eventRow(e);
       if (!registered && !manage) { ev.has_attend_link = !!ev.attend_link; ev.attend_link = null; }
@@ -341,17 +353,21 @@
     }],
     ['POST', /^\/hubs\/(\d+)\/events$/, (q, b, [hubId], u) => {
       hubById(hubId) || fail(404, 'Hub not found.');
-      if (!canManage(u, hubId)) fail(403, 'Only this hub’s coordinator or an admin can add events.');
-      const id = nextId('events'); db.events.push({ id, hub_id: hubId, ...eventFields(b), initiative_id: eventInitiative(b, hubId), created_by: u.id, created_at: sqlNow() }); return { id };
+      const iniId = eventInitiative(b, hubId);
+      if (!canManage(u, hubId) && !leadsInit(u, iniId)) fail(403, 'Only this hub’s coordinator or an admin can add events.');
+      const id = nextId('events'); db.events.push({ id, hub_id: hubId, ...eventFields(b), initiative_id: iniId, created_by: u.id, created_at: sqlNow() }); return { id };
     }],
     ['PUT', /^\/events\/(\d+)$/, (q, b, [id], u) => {
       const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
-      if (!canManage(u, e.hub_id)) fail(403, 'Not allowed.'); Object.assign(e, eventFields(b, e.poster), { initiative_id: eventInitiative(b, e.hub_id) }); return { ok: true };
+      if (!canManageEvent(u, e)) fail(403, 'Not allowed.');
+      const iniId = eventInitiative(b, e.hub_id);
+      if (!canManage(u, e.hub_id) && !leadsInit(u, iniId)) fail(403, 'Pick an initiative you lead.');
+      Object.assign(e, eventFields(b, e.poster), { initiative_id: iniId }); return { ok: true };
     }],
     ['GET', /^\/hubs\/(\d+)\/initiatives$/, (q, b, [id]) => hubInits(id)],
     ['GET', /^\/initiatives\/(\d+)$/, (q, b, [id], u) => {
       const i = db.initiatives.find(x => x.id === id) || fail(404, 'Initiative not found.'), h = hubById(i.hub_id);
-      return { initiative: initRow(i), hub: { id: h.id, name: h.name, country: h.country, city: h.city }, canManage: canManage(u, i.hub_id),
+      return { initiative: initRow(i), hub: { id: h.id, name: h.name, country: h.country, city: h.city }, canManage: canManage(u, i.hub_id), isLead: leadsInit(u, id),
         events: db.events.filter(e => e.initiative_id === id).map(eventRow).sort((a, b) => b.starts_at.localeCompare(a.starts_at)),
         siblings: hubInits(i.hub_id).filter(x => x.id !== id) };
     }],
@@ -361,13 +377,16 @@
       const mine = db.initiatives.filter(i => i.hub_id === hubId);
       if (mine.length >= 30) fail(400, 'A hub can have up to 30 initiatives.');
       const id = nextId('initiatives');
-      db.initiatives.push({ id, hub_id: hubId, ...initFields(b), order: Math.max(0, ...mine.map(i => i.order || 0)) + 1, created_by: u.id, created_at: sqlNow() });
+      db.initiatives.push({ id, hub_id: hubId, ...initFields(b), lead_ids: initLeads(b.lead_ids), order: Math.max(0, ...mine.map(i => i.order || 0)) + 1, created_by: u.id, created_at: sqlNow() });
       return { id };
     }],
     ['PUT', /^\/initiatives\/(\d+)$/, (q, b, [id], u) => {
       const i = db.initiatives.find(x => x.id === id) || fail(404, 'Initiative not found.');
-      if (!canManage(u, i.hub_id)) fail(403, 'Not allowed.');
-      Object.assign(i, initFields(b, i)); return { ok: true };
+      const manager = canManage(u, i.hub_id);
+      if (!manager && !leadsInit(u, id)) fail(403, 'Not allowed.');
+      Object.assign(i, initFields(b, i));
+      if (manager && b.lead_ids !== undefined) i.lead_ids = initLeads(b.lead_ids);
+      return { ok: true };
     }],
     ['DELETE', /^\/initiatives\/(\d+)$/, (q, b, [id], u) => {
       const i = db.initiatives.find(x => x.id === id) || fail(404, 'Initiative not found.');
@@ -377,7 +396,7 @@
     }],
     ['DELETE', /^\/events\/(\d+)$/, (q, b, [id], u) => {
       const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');
-      if (!canManage(u, e.hub_id)) fail(403, 'Not allowed.');
+      if (!canManageEvent(u, e)) fail(403, 'Not allowed.');
       db.events = db.events.filter(x => x.id !== id); db.registrations = db.registrations.filter(r => r.event_id !== id); return { ok: true };
     }],
     ['POST', /^\/hubs\/(\d+)\/members$/, (q, b, [hubId], u) => {

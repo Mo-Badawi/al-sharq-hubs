@@ -156,9 +156,20 @@ function initFields(b, cur = {}) {
   return { name, description: str(b.description, 3000), instagram: str(b.instagram, 100), links: JSON.stringify(links),
     logo: b.logo === undefined ? cur.logo || null : imageData(b.logo, 200 * 1024) };
 }
+const leadsInit = (user, iid) => !!user && !!iid && !!one('SELECT 1 x FROM initiative_leads WHERE initiative_id=? AND user_id=?', iid, user.id);
+const canManageEvent = (user, ev) => canManageHub(user, ev.hub_id) || leadsInit(user, ev.initiative_id);
+function saveLeads(iid, ids) {
+  const list = [...new Set((Array.isArray(ids) ? ids : []).map(Number))].filter(Boolean);
+  if (list.length > 5) fail(400, 'An initiative can have up to 5 leads.');
+  list.forEach(id => one('SELECT id FROM users WHERE id=?', id) || fail(400, 'This person needs to create an account first.'));
+  run('DELETE FROM initiative_leads WHERE initiative_id=?', iid);
+  list.forEach(id => run('INSERT INTO initiative_leads (initiative_id,user_id) VALUES (?,?)', iid, id));
+}
 const initRow = i => {
+  const leads = all(`SELECT u.id,u.name,u.email, ${AVATAR_URL} AS avatar_url FROM initiative_leads l JOIN users u ON u.id=l.user_id WHERE l.initiative_id=? ORDER BY u.name`, i.id);
   const c = one(`SELECT COUNT(*) n, SUM(starts_at > datetime('now')) up FROM events WHERE initiative_id=?`, i.id);
   return { id: i.id, hub_id: i.hub_id, name: i.name, description: i.description, instagram: i.instagram, links: parseMap(i.links), logo_url: i.logo || null,
+    lead_ids: leads.map(x => x.id), leads,
     events_count: c.n, upcoming: c.up || 0, past_events: c.n - (c.up || 0), created_at: i.created_at };
 };
 const hubInits = hubId => all('SELECT * FROM initiatives WHERE hub_id=? ORDER BY sort_order, name', hubId).map(initRow);
@@ -242,6 +253,8 @@ app.get('/api/me', (req, res) => {
       .map(m => ({ ...m, tags: parseTags(m.tags) })),
     coordinating: all(`SELECT h.id,h.name,h.country,h.city,h.lead_tags FROM hubs h WHERE ${LEADS_SQL} ORDER BY h.name`, u.id, u.id)
       .map(({ lead_tags, ...h }) => ({ ...h, tags: parseMap(lead_tags)[u.id] || [] })),
+    leading: all(`SELECT i.id,i.name,i.logo AS logo_url,i.hub_id,h.name AS hub_name,h.country FROM initiative_leads l JOIN initiatives i ON i.id=l.initiative_id
+      JOIN hubs h ON h.id=i.hub_id WHERE l.user_id=? ORDER BY i.name`, u.id),
     registrations: all(`${EVENT_SELECT} JOIN registrations r ON r.event_id=e.id WHERE r.user_id=? ORDER BY e.starts_at`, u.id),
   });
 });
@@ -359,7 +372,7 @@ app.get('/api/events/:id', (req, res) => {
   const ev = one(`${EVENT_SELECT} WHERE e.id=?`, Number(req.params.id));
   if (!ev) fail(404, 'Event not found.');
   const registered = !!one('SELECT 1 x FROM registrations WHERE event_id=? AND user_id=?', ev.id, req.user.id);
-  const canManage = canManageHub(req.user, ev.hub_id);
+  const canManage = canManageEvent(req.user, ev);
   // The attend link is shared with people once they register (and with the hub's managers).
   if (!registered && !canManage) { ev.has_attend_link = !!ev.attend_link; ev.attend_link = null; }
   const attendees = canManage ? all(`SELECT u.id,u.name,u.email,u.phone,r.created_at, ${AVATAR_URL} AS avatar_url FROM registrations r
@@ -418,18 +431,21 @@ const EVENT_COLS = 'title,description,category,location,attend_link,poster,start
 app.post('/api/hubs/:id/events', (req, res) => {
   const hubId = Number(req.params.id);
   if (!one('SELECT id FROM hubs WHERE id=?', hubId)) fail(404, 'Hub not found.');
-  if (!canManageHub(req.user, hubId)) fail(403, 'Only this hub’s coordinator or an admin can add events.');
-  const f = eventFields(req.body), ini = eventInitiative(req.body, hubId);
+  const ini = eventInitiative(req.body, hubId);
+  if (!canManageHub(req.user, hubId) && !leadsInit(req.user, ini)) fail(403, 'Only this hub’s coordinator or an admin can add events.');
+  const f = eventFields(req.body);
   const r = run(`INSERT INTO events (${EVENT_COLS},hub_id,created_by,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...f, hubId, req.user.id, nowSql());
   run('UPDATE events SET initiative_id=? WHERE id=?', ini, Number(r.lastInsertRowid));
   res.json({ id: Number(r.lastInsertRowid) });
 });
 app.put('/api/events/:id', (req, res) => {
-  const ev = one('SELECT id,hub_id,poster FROM events WHERE id=?', Number(req.params.id));
+  const ev = one('SELECT id,hub_id,poster,initiative_id FROM events WHERE id=?', Number(req.params.id));
   if (!ev) fail(404, 'Event not found.');
-  if (!canManageHub(req.user, ev.hub_id)) fail(403, 'Not allowed.');
+  if (!canManageEvent(req.user, ev)) fail(403, 'Not allowed.');
+  const ini = eventInitiative(req.body, ev.hub_id);
+  if (!canManageHub(req.user, ev.hub_id) && !leadsInit(req.user, ini)) fail(403, 'Pick an initiative you lead.');
   const f = eventFields(req.body, ev.poster);
-  run(`UPDATE events SET ${EVENT_COLS.split(',').map(c => c + '=?').join(',')}, updated_at=?, initiative_id=? WHERE id=?`, ...f, nowSql(), eventInitiative(req.body, ev.hub_id), ev.id);
+  run(`UPDATE events SET ${EVENT_COLS.split(',').map(c => c + '=?').join(',')}, updated_at=?, initiative_id=? WHERE id=?`, ...f, nowSql(), ini, ev.id);
   res.json({ ok: true });
 });
 app.get('/api/hubs/:id/initiatives', (req, res) => res.json(hubInits(Number(req.params.id))));
@@ -437,7 +453,7 @@ app.get('/api/initiatives/:id', (req, res) => {
   const i = one('SELECT * FROM initiatives WHERE id=?', Number(req.params.id));
   if (!i) fail(404, 'Initiative not found.');
   const hub = one('SELECT id,name,country,city FROM hubs WHERE id=?', i.hub_id);
-  res.json({ initiative: initRow(i), hub, canManage: canManageHub(req.user, i.hub_id),
+  res.json({ initiative: initRow(i), hub, canManage: canManageHub(req.user, i.hub_id), isLead: leadsInit(req.user, i.id),
     events: all(`${EVENT_SELECT} WHERE e.initiative_id=? ORDER BY e.starts_at DESC`, i.id),
     siblings: hubInits(i.hub_id).filter(x => x.id !== i.id) });
 });
@@ -450,14 +466,17 @@ app.post('/api/hubs/:id/initiatives', (req, res) => {
   const f = initFields(req.body);
   const r = run('INSERT INTO initiatives (hub_id,name,description,instagram,links,logo,sort_order,created_by) VALUES (?,?,?,?,?,?,?,?)',
     hubId, f.name, f.description, f.instagram, f.links, f.logo, (c.m || 0) + 1, req.user.id);
+  saveLeads(Number(r.lastInsertRowid), req.body.lead_ids);
   res.json({ id: Number(r.lastInsertRowid) });
 });
 app.put('/api/initiatives/:id', (req, res) => {
   const i = one('SELECT * FROM initiatives WHERE id=?', Number(req.params.id));
   if (!i) fail(404, 'Initiative not found.');
-  if (!canManageHub(req.user, i.hub_id)) fail(403, 'Not allowed.');
+  const manager = canManageHub(req.user, i.hub_id);
+  if (!manager && !leadsInit(req.user, i.id)) fail(403, 'Not allowed.');
   const f = initFields(req.body, i);
   run('UPDATE initiatives SET name=?,description=?,instagram=?,links=?,logo=?,updated_at=? WHERE id=?', f.name, f.description, f.instagram, f.links, f.logo, nowSql(), i.id);
+  if (manager && req.body.lead_ids !== undefined) saveLeads(i.id, req.body.lead_ids);
   res.json({ ok: true });
 });
 app.delete('/api/initiatives/:id', (req, res) => {
@@ -469,9 +488,9 @@ app.delete('/api/initiatives/:id', (req, res) => {
   res.json({ ok: true });
 });
 app.delete('/api/events/:id', (req, res) => {
-  const ev = one('SELECT id,hub_id FROM events WHERE id=?', Number(req.params.id));
+  const ev = one('SELECT id,hub_id,initiative_id FROM events WHERE id=?', Number(req.params.id));
   if (!ev) fail(404, 'Event not found.');
-  if (!canManageHub(req.user, ev.hub_id)) fail(403, 'Not allowed.');
+  if (!canManageEvent(req.user, ev)) fail(403, 'Not allowed.');
   run('DELETE FROM events WHERE id=?', ev.id);
   res.json({ ok: true });
 });

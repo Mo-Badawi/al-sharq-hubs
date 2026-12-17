@@ -12,6 +12,7 @@ rules_version = '2';
 // Member lists (hubs/{id}/members) are readable only by admins, the hub's coordinator and the member.
 // An event's attend link (events/{id}/private/link) is readable only by registrants and managers.
 // Initiatives (initiatives/{id}) belong to a hub; its coordinators and admins manage them, everyone signed in reads them.
+// Initiative leads (lead_ids) edit their initiative's details and run its events, nothing else in the hub.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -43,6 +44,12 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/hubs/$(h))
         && leads(hubDoc(h).data));
     }
+    // Initiative leads (initiatives/{id}.lead_ids) run their own initiative and its events.
+    function leadsInit(i) {
+      return active() && i is string && exists(initPath(i)) && me() in get(initPath(i)).data.get('lead_ids', []);
+    }
+    // Who can change an event: its hub's managers, or a lead of the initiative it belongs to.
+    function managesEv(ev) { return manages(ev.hub_id) || leadsInit(ev.get('initiative_id', null)); }
     // The owner's account becomes super admin automatically once its email is verified.
     // Only a SHA-256 hash of the email is stored here, so the address is not published.
     function isOwner() {
@@ -182,10 +189,12 @@ service cloud.firestore {
 
     match /events/{e} {
       allow read: if active();
-      allow create: if manages(request.resource.data.hub_id) && validEvent(request.resource.data)
+      allow create: if managesEv(request.resource.data) && validEvent(request.resource.data)
         && request.resource.data.registered_count == 0;
-      allow delete: if manages(resource.data.hub_id);
-      allow update: if (manages(resource.data.hub_id) && request.resource.data.hub_id == resource.data.hub_id
+      allow delete: if managesEv(resource.data);
+      // a lead can edit their initiative's events but cannot move them out of initiatives they lead
+      allow update: if (managesEv(resource.data) && managesEv(request.resource.data)
+          && request.resource.data.hub_id == resource.data.hub_id
           && validEvent(request.resource.data))
         // registering or unregistering moves the count by exactly one, together with the registration itself
         || (active() && changedOnly(['registered_count']) && (
@@ -195,23 +204,23 @@ service cloud.firestore {
             && exists(regPath(e, me())) && !existsAfter(regPath(e, me())))));
 
       match /private/{d} {
-        allow read: if manages(get(eventPath(e)).data.hub_id) || exists(regPath(e, me()));
-        allow create, update: if manages(request.resource.data.hub_id)
+        allow read: if managesEv(get(eventPath(e)).data) || exists(regPath(e, me()));
+        allow create, update: if managesEv(getAfter(eventPath(e)).data)
           && getAfter(eventPath(e)).data.hub_id == request.resource.data.hub_id
           && request.resource.data.keys().hasOnly(['hub_id', 'attend_link'])
           && link(request.resource.data.attend_link);
-        allow delete: if manages(resource.data.hub_id);
+        allow delete: if manages(resource.data.hub_id) || managesEv(get(eventPath(e)).data);
       }
 
       match /registrations/{r} {
-        allow read: if (signedIn() && me() == r) || manages(get(eventPath(e)).data.hub_id);
+        allow read: if (signedIn() && me() == r) || managesEv(get(eventPath(e)).data);
         allow create: if active() && me() == r
           && request.resource.data.user_id == r && request.resource.data.event_id == e
           && request.resource.data.keys().hasOnly(['user_id', 'event_id', 'hub_id', 'name', 'email', 'phone', 'country', 'created_at'])
           && canRegister(e, get(eventPath(e)).data);
         allow delete: if (signedIn() && me() == r
             && getAfter(eventPath(e)).data.registered_count == get(eventPath(e)).data.registered_count - 1)
-          || manages(get(eventPath(e)).data.hub_id);
+          || managesEv(get(eventPath(e)).data);
       }
     }
 
@@ -226,7 +235,9 @@ service cloud.firestore {
 
     // ---------- initiatives: a hub's ongoing projects, each with its own pages and links ----------
     function validInitiative(d) {
-      return d.keys().hasOnly(['hub_id', 'name', 'description', 'instagram', 'links', 'logo', 'order', 'created_by', 'created_at', 'updated_at'])
+      return d.keys().hasOnly(['hub_id', 'name', 'description', 'instagram', 'links', 'logo', 'order', 'lead_ids', 'leads', 'created_by', 'created_at', 'updated_at'])
+        && d.get('lead_ids', []) is list && d.get('lead_ids', []).size() <= 5
+        && d.get('leads', []) is list && d.get('leads', []).size() <= 5
         && d.hub_id is string && exists(hubPath(d.hub_id))
         && req(d.name, 100) && opt(d.get('description', null), 3000) && opt(d.get('instagram', null), 100)
         && (d.get('links', null) == null || (d.links is map && d.links.size() <= 8))
@@ -236,27 +247,30 @@ service cloud.firestore {
     match /initiatives/{i} {
       allow read: if active();
       allow create: if manages(request.resource.data.hub_id) && validInitiative(request.resource.data);
-      allow update: if manages(resource.data.hub_id) && request.resource.data.hub_id == resource.data.hub_id
-        && validInitiative(request.resource.data);
+      allow update: if request.resource.data.hub_id == resource.data.hub_id && validInitiative(request.resource.data)
+        && (manages(resource.data.hub_id)
+          // leads edit the details; only the hub's managers choose the leads
+          || (me() in resource.data.get('lead_ids', []) && active()
+            && changedOnly(['name', 'description', 'instagram', 'links', 'logo', 'updated_at'])));
       allow delete: if manages(resource.data.hub_id);
     }
 
     // Full posters and small list thumbnails, kept out of the event documents so lists stay light.
     match /posters/{e} {
       allow read: if active();
-      allow create, update: if manages(request.resource.data.hub_id)
+      allow create, update: if managesEv(getAfter(eventPath(e)).data)
         && getAfter(eventPath(e)).data.hub_id == request.resource.data.hub_id
         && request.resource.data.keys().hasOnly(['hub_id', 'data'])
         && image(request.resource.data.data, 1000000);
-      allow delete: if manages(resource.data.hub_id);
+      allow delete: if manages(resource.data.hub_id) || managesEv(get(eventPath(e)).data);
     }
     match /thumbs/{e} {
       allow read: if active();
-      allow create, update: if manages(request.resource.data.hub_id)
+      allow create, update: if managesEv(getAfter(eventPath(e)).data)
         && getAfter(eventPath(e)).data.hub_id == request.resource.data.hub_id
         && request.resource.data.keys().hasOnly(['hub_id', 'data'])
         && image(request.resource.data.data, 80000);
-      allow delete: if manages(resource.data.hub_id);
+      allow delete: if manages(resource.data.hub_id) || managesEv(get(eventPath(e)).data);
     }
 
     // ---------- cross-hub lists (my memberships, my events, admin overview) ----------

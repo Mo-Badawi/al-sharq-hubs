@@ -18,7 +18,7 @@ The link to attend an event is shown only to people who have registered for it, 
 
 Member lists are private. Only admins and that hub's coordinator can see them. Everyone else sees only the coordinator.
 
-**Initiatives:** each hub can run ongoing initiatives (for example *Pal History* or *Our Story*). An initiative has its own page with a logo, description, Instagram and other links (website, YouTube, TikTok, X, Facebook, LinkedIn, WhatsApp, Telegram), and lists its events. When creating an event, coordinators can pick which initiative it belongs to. The hub's coordinators and admins manage initiatives; everyone signed in can see them.
+**Initiatives:** each hub can run ongoing initiatives (for example *Pal History* or *Our Story*). An initiative has its own page with a logo, description, Instagram and other links (website, YouTube, TikTok, X, Facebook, LinkedIn, WhatsApp, Telegram), and lists its events. When creating an event, coordinators can pick which initiative it belongs to. The hub's coordinators and admins manage initiatives; everyone signed in can see them. Each initiative can have up to 5 **initiative leads**, picked by the hub's coordinators: a lead can edit that initiative's details and create, edit and delete its events (and see who registered), but cannot manage the hub's members, other events, or who the leads are.
 
 **Roles inside a hub:** coordinators can give members (and themselves) one or more role tags, such as *Social media* or *Session mentor*, and filter the member list by role.
 

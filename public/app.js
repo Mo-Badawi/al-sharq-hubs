@@ -341,6 +341,9 @@ function eventCard(e, { showHub = true } = {}) {
 // Social and web links an initiative can show, in display order.
 const INIT_LINKS = [['website', 'Website', 'globe'], ['youtube', 'YouTube', 'youtube'], ['tiktok', 'TikTok', 'tiktok'], ['x', 'X', 'xlogo'],
   ['facebook', 'Facebook', 'facebook'], ['linkedin', 'LinkedIn', 'linkedin'], ['whatsapp', 'WhatsApp', 'whatsapp'], ['telegram', 'Telegram', 'telegram']];
+// Hub managers (admins, coordinator, co-coordinators) vs initiative leads.
+const isHubManager = hubId => isAdmin() || (ME.coordinating || []).some(h => String(h.id) === String(hubId));
+const leadsIt = i => !!ME.user && (i.lead_ids || []).map(String).includes(String(ME.user.id));
 const safeHref = v => (/^https?:\/\//i.test(String(v || '')) ? v : null);
 const igHref = h => 'https://instagram.com/' + encodeURIComponent(String(h).replace(/^@/, ''));
 const initLogo = (i, size = '') => i.logo_url
@@ -359,11 +362,13 @@ function initCard(i) {
     <div class="init-card-top">${initLogo(i)}<div class="grow"><h3 class="clamp-2">${esc(i.name)}</h3>
       <div class="muted small">${i.instagram ? `${ic('instagram')} @${esc(String(i.instagram).replace(/^@/, ''))}` : esc(count(i.events_count, '{n} event', '{n} events'))}</div></div></div>
     ${i.description ? `<p class="muted small clamp-2">${esc(i.description)}</p>` : ''}
-    <div class="meta">${i.upcoming ? pill(count(i.upcoming, '{n} upcoming', '{n} upcoming'), 'accent', 'calendar') : ''}${pill(count(i.events_count, '{n} event', '{n} events'), 'grey', 'sparkle')}</div></a>`;
+    <div class="meta">${leadsIt(i) ? pill(t('You lead'), 'gold', 'star') : ''}${i.upcoming ? pill(count(i.upcoming, '{n} upcoming', '{n} upcoming'), 'accent', 'calendar') : ''}${pill(count(i.events_count, '{n} event', '{n} events'), 'grey', 'sparkle')}</div></a>`;
 }
 function initForm(hubId, ini) {
   ini = ini || {};
   let logo = ini.logo_url || null, logoChanged = false;
+  const manager = isHubManager(hubId);
+  let team = [...(ini.leads || [])];
   const links = ini.links || {};
   const hasMore = INIT_LINKS.some(([k]) => links[k]);
   modal(ini.id ? t('Edit initiative') : t('New initiative'), `<form class="form" id="inf">
@@ -377,6 +382,9 @@ function initForm(hubId, ini) {
     <label>${esc(t('Initiative name'))}<input name="name" required maxlength="100" value="${esc(ini.name)}" placeholder="${esc(t('For example: Jerusalem in our eyes'))}" /></label>
     <label><span>${esc(t('Description'))} <span class="opt">${esc(t('optional'))}</span></span><textarea name="description" rows="4" maxlength="3000" placeholder="${esc(t('What is this initiative about?'))}">${esc(ini.description)}</textarea></label>
     <label><span>${esc(t('Instagram'))} <span class="opt">${esc(t('optional'))}</span></span><input name="instagram" value="${esc(ini.instagram)}" placeholder="@account" autocomplete="off" /></label>
+    ${manager ? `<div class="field"><span class="label">${esc(t('Initiative leads'))} <span class="opt">${esc(t('optional'))}</span></span>
+      <span class="hint">${esc(t('Leads can edit this initiative and run its events. They cannot manage the rest of the hub.'))}</span>
+      <div id="leadBox" class="stack-sm"></div><div id="leadPicker"></div></div>` : ''}
     <details class="more-links" ${hasMore ? 'open' : ''}><summary>${ic('link')}${esc(t('More links'))}</summary>
       <div class="two">${INIT_LINKS.map(([k, label, icon]) => `<label class="with-ic">${ic(icon)}<span class="sr-only">${esc(label)}</span>
         <input name="link_${k}" value="${esc(links[k])}" placeholder="${esc(label)}" inputmode="url" autocomplete="off" /></label>`).join('')}</div></details>
@@ -392,10 +400,25 @@ function initForm(hubId, ini) {
     };
     $('#rmLogo', box).onclick = () => { logo = null; logoChanged = true; draw(); };
     draw();
+    const drawTeam = () => {
+      const lb = $('#leadBox', box); if (!lb) return;
+      lb.innerHTML = team.map(c => `<div class="person-row card picked">${avatar(c, 'sm')}<div class="grow"><b>${esc(c.name)}</b>
+        <div class="small muted">${esc(c.email || '')}</div></div><button type="button" class="icon-btn" data-rmlead="${esc(c.id)}" aria-label="${esc(t('Remove'))}">${ic('x')}</button></div>`).join('');
+      $$('[data-rmlead]', box).forEach(b => b.onclick = () => { team = team.filter(x => String(x.id) !== b.dataset.rmlead); drawTeam(); });
+      $('#leadPicker', box).hidden = team.length >= 5;
+    };
+    if (manager) {
+      userPicker($('#leadPicker', box), { placeholder: t('Add a lead by name or email…'), onPick: x => {
+        if (!team.some(y => String(y.id) === String(x.id)) && team.length < 5) team.push(x);
+        drawTeam();
+      } });
+      drawTeam();
+    }
     $('#inf', box).onsubmit = e => { e.preventDefault(); withBusy(e.submitter, async () => {
       const f = formData(e.target), body = { name: f.name, description: f.description, instagram: f.instagram, links: {} };
       for (const [k] of INIT_LINKS) body.links[k] = f['link_' + k] || '';
       if (logoChanged) body.logo = logo || '';
+      if (manager) body.lead_ids = team.map(x => x.id);
       try {
         if (ini.id) { await api('/initiatives/' + ini.id, { method: 'PUT', body }); close(); toast(t('Initiative saved')); router({ quiet: true, keepScroll: true }); }
         else { const r = await api(`/hubs/${hubId}/initiatives`, { method: 'POST', body }); close(); Sound.play('celebrate'); toast(t('Initiative created')); location.hash = '#/initiative/' + r.id; }
@@ -1062,6 +1085,7 @@ routes.leaderboard = async () => {
 // ---------- initiative ----------
 routes.initiative = async id => {
   const { initiative: i, hub, canManage, events, siblings } = await api('/initiatives/' + id);
+  const isLead = leadsIt(i), canEdit = canManage || isLead, leadsList = i.leads || [];
   const upcoming = events.filter(e => !isPast(e.starts_at)).reverse(), past = events.filter(e => isPast(e.starts_at));
   app.innerHTML = `
   <div class="page-head init-head"><div class="inner">
@@ -1069,14 +1093,15 @@ routes.initiative = async id => {
     <div class="hub-head">
       ${initLogo(i, 'lg')}
       <div class="grow"><h1>${esc(i.name)}</h1><p>${ic('pin')} ${esc(hub.name)} · ${place(hub.city, hub.country)}</p></div>
-      ${canManage ? `<div class="hub-side"><button class="btn white" id="editInit">${ic('edit')}${esc(t('Edit'))}</button>
-        <button class="btn white ghosty" id="delInit" aria-label="${esc(t('Delete'))}">${ic('trash')}</button></div>` : ''}
+      ${canEdit ? `<div class="hub-side">${isLead && !canManage ? `<span class="pill on-dark">${ic('star')}${esc(t('You lead this initiative'))}</span>` : ''}
+        <button class="btn white" id="editInit">${ic('edit')}${esc(t('Edit'))}</button>
+        ${canManage ? `<button class="btn white ghosty" id="delInit" aria-label="${esc(t('Delete'))}">${ic('trash')}</button>` : ''}</div>` : ''}
     </div>
     ${initLinkBtns(i, 'on-dark')}
   </div></div>
   <div class="layout">
     <div>
-      ${canManage ? `<div class="row toolbar"><button class="btn" id="addEvent">${ic('calplus')}${esc(t('New event'))}</button></div>` : ''}
+      ${canEdit ? `<div class="row toolbar"><button class="btn" id="addEvent">${ic('calplus')}${esc(t('New event'))}</button></div>` : ''}
       <div class="section-head"><h2>${esc(t('Upcoming'))} <span class="tab-count">${upcoming.length}</span></h2></div>
       <div class="grid events">${upcoming.map(e => eventCard(e, { showHub: false })).join('') || empty(esc(t('No upcoming events — check back soon.')), 'calendar')}</div>
       ${past.length ? `<div class="section-head"><h2>${esc(t('Past'))} <span class="tab-count">${past.length}</span></h2></div>
@@ -1084,6 +1109,10 @@ routes.initiative = async id => {
     </div>
     <aside class="side">
       <div class="card"><h3>${esc(t('About'))}</h3><p class="muted pre">${esc(i.description || t('No description yet.'))}</p></div>
+      ${leadsList.length || canManage ? `<div class="card"><h3>${esc(t('Initiative leads'))}</h3>
+        ${leadsList.length ? `<div class="stack-sm">${leadsList.map(x => `<div class="person sm">${avatar(x, 'sm')}<div class="grow"><b>${esc(x.name)}</b>
+          <a class="link-row small" href="mailto:${esc(x.email)}">${ic('mail')}${esc(x.email)}</a></div></div>`).join('')}</div>`
+          : `<p class="muted small">${esc(t('No leads yet. Add them from Edit.'))}</p>`}</div>` : ''}
       <div class="card"><h3>${esc(t('Activity'))}</h3>
         <div class="kv"><span>${esc(t('Events held'))}</span><b>${i.past_events}</b></div>
         <div class="kv"><span>${esc(t('Upcoming events'))}</span><b>${i.upcoming}</b></div></div>
@@ -1134,6 +1163,8 @@ routes.profile = async () => {
         ${u.country ? `<div class="link-row">${flag(u.country)} ${place(u.city, u.country)}</div>` : ''}
         ${u.phone ? `<div class="link-row">${ic('phone')}${esc(u.phone)}</div>` : ''}</div>
       ${coordinating.length ? `<div class="card"><h3>${esc(t('Hubs you coordinate'))}</h3>${coordinating.map(h => `<a class="link-row" href="#/hub/${h.id}">${flag(h.country)}${esc(h.name)}</a>`).join('')}</div>` : ''}
+      ${(ME.leading || []).length ? `<div class="card"><h3>${esc(t('Initiatives you lead'))}</h3><div class="stack-sm">${ME.leading.map(x => `<a class="person sm link-card" href="#/initiative/${esc(x.id)}">
+        ${initLogo(x, 'sm')}<div class="grow"><b>${esc(x.name)}</b><div class="small muted">${flag(x.country)} ${esc(x.hub_name)}</div></div></a>`).join('')}</div></div>` : ''}
     </aside>
   </div>`;
   const body = $('#pbody');
@@ -1447,8 +1478,11 @@ function hubDetailsForm(h) {
 const CATEGORIES = ['Workshop', 'Panel', 'Talk', 'Reading Club', 'Debate', 'Simulation', 'Volunteering', 'Networking', 'Social', 'Training', 'Trip', 'Sports'];
 async function eventForm(hubId, ev, opts = {}) {
   ev = ev || {};
-  const initiatives = opts.initiatives || await api(`/hubs/${hubId}/initiatives`).catch(() => []);
-  const initSel = ev.initiative_id || opts.initiativeId || '';
+  const manager = isHubManager(hubId);
+  const allInits = opts.initiatives || await api(`/hubs/${hubId}/initiatives`).catch(() => []);
+  // a lead (not a hub manager) can only put events in initiatives they lead
+  const initiatives = manager ? allInits : allInits.filter(leadsIt);
+  const initSel = ev.initiative_id || opts.initiativeId || (manager ? '' : initiatives[0]?.id || '');
   let poster = ev.poster_url || null, posterChanged = false;
   modal(ev.id ? t('Edit event') : t('New event'), `<form class="form" id="evf">
     <div class="poster-drop" id="posterDrop" tabindex="0" role="button" aria-label="${esc(t('Upload poster'))}">
@@ -1458,8 +1492,8 @@ async function eventForm(hubId, ev, opts = {}) {
     </div>
     <button type="button" class="btn ghost sm" id="rmPoster" hidden>${ic('trash')}${esc(t('Remove poster'))}</button>
     <label>${esc(t('Title'))}<input name="title" required value="${esc(ev.title)}" /></label>
-    ${initiatives.length ? `<label><span>${esc(t('Initiative'))} <span class="opt">${esc(t('optional'))}</span></span><select name="initiative_id">
-      <option value="">${esc(t('No initiative'))}</option>${initiatives.map(i => `<option value="${esc(i.id)}" ${String(initSel) === String(i.id) ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>` : ''}
+    ${initiatives.length ? `<label><span>${esc(t('Initiative'))}${manager ? ` <span class="opt">${esc(t('optional'))}</span>` : ''}</span><select name="initiative_id">
+      ${manager ? `<option value="">${esc(t('No initiative'))}</option>` : ''}${initiatives.map(i => `<option value="${esc(i.id)}" ${String(initSel) === String(i.id) ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>` : ''}
     <div class="two">
       <label>${esc(t('Starts'))}<input name="starts_at" type="datetime-local" required value="${ev.starts_at ? toLocalInput(ev.starts_at) : ''}" /></label>
       <label><span>${esc(t('Ends'))} <span class="opt">${esc(t('optional'))}</span></span><input name="ends_at" type="datetime-local" value="${ev.ends_at ? toLocalInput(ev.ends_at) : ''}" /></label>
