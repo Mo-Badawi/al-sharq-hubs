@@ -25,6 +25,9 @@ function applySettings() {
   root.dataset.motion = SETTINGS.motion && !reducedQuery.matches ? 'on' : 'off';
   $('meta[name=theme-color]')?.setAttribute('content', root.dataset.theme === 'dark' ? '#4F0C1C' : '#8D1935');
   window.Sound?.setEnabled(SETTINGS.sound);
+  // static parts of index.html
+  const skip = $('a.skip'); if (skip) skip.textContent = t('Skip to content');
+  $('#tabbar')?.setAttribute('aria-label', t('Main'));
 }
 darkQuery.addEventListener('change', () => SETTINGS.theme === 'system' && applySettings());
 async function updateSettings(patch) {
@@ -144,11 +147,39 @@ function countryName(c) {
   if (!code || SETTINGS.lang === 'en') return c || '';
   try { return new Intl.DisplayNames([SETTINGS.lang], { type: 'region' }).of(code.toUpperCase()) || c; } catch { return c; }
 }
+// Hub names are stored in English ("Palestine Hub"). In Arabic a hub is a ديوان,
+// so "Palestine Hub" reads as "ديوان فلسطين" and "Cairo Hub" as "ديوان القاهرة".
+const AR_CITIES = { doha: 'الدوحة', istanbul: 'إسطنبول', ankara: 'أنقرة', izmir: 'إزمير', bursa: 'بورصة', gaziantep: 'غازي عنتاب',
+  amman: 'عمّان', 'kuala lumpur': 'كوالالمبور', london: 'لندن', manchester: 'مانشستر', paris: 'باريس', berlin: 'برلين', cairo: 'القاهرة',
+  alexandria: 'الإسكندرية', gaza: 'غزة', jerusalem: 'القدس', ramallah: 'رام الله', nablus: 'نابلس', hebron: 'الخليل', tunis: 'تونس',
+  tripoli: 'طرابلس', rome: 'روما', beirut: 'بيروت', damascus: 'دمشق', aleppo: 'حلب', baghdad: 'بغداد', riyadh: 'الرياض',
+  jeddah: 'جدة', mecca: 'مكة', medina: 'المدينة', dubai: 'دبي', 'abu dhabi': 'أبوظبي', kuwait: 'الكويت', muscat: 'مسقط',
+  manama: 'المنامة', sanaa: 'صنعاء', khartoum: 'الخرطوم', rabat: 'الرباط', casablanca: 'الدار البيضاء', algiers: 'الجزائر',
+  nouakchott: 'نواكشوط', mogadishu: 'مقديشو', jakarta: 'جاكرتا', islamabad: 'إسلام آباد', karachi: 'كراتشي', lahore: 'لاهور',
+  tehran: 'طهران', brussels: 'بروكسل', amsterdam: 'أمستردام', vienna: 'فيينا', stockholm: 'ستوكهولم', oslo: 'أوسلو',
+  copenhagen: 'كوبنهاغن', madrid: 'مدريد', barcelona: 'برشلونة', milan: 'ميلانو', athens: 'أثينا', sarajevo: 'سراييفو',
+  'new york': 'نيويورك', washington: 'واشنطن', chicago: 'شيكاغو', toronto: 'تورونتو', montreal: 'مونتريال', sydney: 'سيدني',
+  melbourne: 'ملبورن', tokyo: 'طوكيو', beijing: 'بكين', moscow: 'موسكو', 'cape town': 'كيب تاون', johannesburg: 'جوهانسبرغ',
+  nairobi: 'نيروبي', lagos: 'لاغوس', dakar: 'داكار', 'addis ababa': 'أديس أبابا' };
+function hubName(name, country) {
+  name = String(name || '').trim();
+  if (SETTINGS.lang !== 'ar' || !name) return name;
+  const m = name.match(/^(.*?)[\s-]*\b(?:hub|merkezi?)$/i) || name.match(/^(?:hub|merkez)\s+(.+)$/i);
+  if (!m) return name;
+  const x = m[1].trim(), key = x.toLowerCase();
+  if (!x) return t('Hub');
+  if (AR_CITIES[key]) return 'ديوان ' + AR_CITIES[key];
+  const code = flagCode(x);
+  if (code) return 'ديوان ' + countryName(x);
+  if (country && [regionName(flagCode(country) || 'zz'), country].some(n => String(n || '').toLowerCase() === key)) return 'ديوان ' + countryName(country);
+  return 'ديوان ' + x;
+}
 const flag = (c, cls = '') => {
   const code = flagCode(c);
   return code ? `<img class="flag-img ${cls}" src="flags/${code}.svg" alt="" loading="lazy" />` : `<span class="flag-img none ${cls}">${ic('globe')}</span>`;
 };
-const place = (city, country) => esc([city, countryName(country)].filter(Boolean).join(SETTINGS.lang === 'ar' ? '، ' : ', '));
+const cityName = c => (SETTINGS.lang === 'ar' && AR_CITIES[String(c || '').trim().toLowerCase()]) || c;
+const place = (city, country) => esc([cityName(city), countryName(country)].filter(Boolean).join(SETTINGS.lang === 'ar' ? '، ' : ', '));
 
 // ---------- API: Node server, Firebase, or the in-browser demo backend ----------
 let LOCAL_MODE = false, FIREBASE_MODE = false;
@@ -305,9 +336,9 @@ const pill = (text, cls = '', icon = '') => `<span class="pill ${cls}">${icon ? 
 function hubCard(h) {
   return `<a class="card hub-card" href="#/hub/${h.id}">
     <div class="hub-card-top"><div class="hub-flag">${flag(h.country)}</div>
-      <div class="grow"><h3>${esc(h.name)}</h3><div class="muted small">${place(h.city, h.country)}</div></div>
+      <div class="grow"><h3>${esc(hubName(h.name, h.country))}</h3><div class="muted small">${place(h.city, h.country)}</div></div>
       <span class="rank-chip" title="${esc(t('Rank'))}">#${h.rank ?? '–'}</span></div>
-    <p class="clamp-2">${esc(h.description || '')}</p>
+    <p class="clamp-2" dir="auto">${esc(h.description || '')}</p>
     <div class="meta">${pill(t('{n} pts', { n: h.score ?? 0 }), 'gold', 'trophy')}${h.initiatives ? pill(count(h.initiatives, '{n} initiative', '{n} initiatives'), 'grey', 'rocket') : ''}
       ${h.upcoming !== undefined ? pill(count(h.upcoming, '{n} upcoming', '{n} upcoming'), h.upcoming ? 'accent' : 'grey', 'calendar') : ''}</div>
   </a>`;
@@ -329,7 +360,7 @@ function eventCard(e, { showHub = true } = {}) {
       <div class="datebox"><span class="m">${esc(d.toLocaleString(LOCALE(), { month: 'short' }))}</span><span class="d">${d.toLocaleString(LOCALE(), { day: 'numeric' })}</span></div>
       <div class="grow">
         <h3 class="clamp-2">${esc(e.title)}</h3>
-        <div class="muted small">${showHub ? `${flag(e.country)} ${esc(e.hub_name)} · ` : ''}${esc(fmt(e.starts_at, { weekday: 'short' }))} ${esc(fmtTime(e.starts_at))}</div>
+        <div class="muted small">${showHub ? `${flag(e.country)} ${esc(hubName(e.hub_name, e.country))} · ` : ''}${esc(fmt(e.starts_at, { weekday: 'short' }))} ${esc(fmtTime(e.starts_at))}</div>
         ${e.initiative_name ? `<div class="init-line small">${ic('rocket')}<span>${esc(e.initiative_name)}</span></div>` : ''}
         <div class="meta">${eventStatus(e)}${e.members_only ? pill(t('Members only'), 'gold', 'lock') : ''}
           <span class="small muted">${ic('users')} ${e.registered_count}${e.capacity ? ` / ${e.capacity}` : ''}</span></div>
@@ -353,15 +384,15 @@ const initLogo = (i, size = '') => i.logo_url
 function initLinkBtns(i, cls = '') {
   const items = [];
   if (i.instagram) items.push([igHref(i.instagram), 'Instagram', 'instagram', '@' + String(i.instagram).replace(/^@/, '')]);
-  for (const [k, label, icon] of INIT_LINKS) { const h = safeHref(i.links?.[k]); if (h) items.push([h, label, icon]); }
+  for (const [k, label, icon] of INIT_LINKS) { const h = safeHref(i.links?.[k]); if (h) items.push([h, t(label), icon]); }
   return items.length ? `<div class="social ${cls}">${items.map(([h, label, icon, text]) =>
-    `<a class="social-btn ${text ? 'wide' : ''}" href="${esc(h)}" target="_blank" rel="noopener noreferrer" title="${esc(label)}" aria-label="${esc(label)}">${ic(icon)}${text ? `<span>${esc(text)}</span>` : ''}</a>`).join('')}</div>` : '';
+    `<a class="social-btn ${text ? 'wide' : ''}" href="${esc(h)}" target="_blank" rel="noopener noreferrer" title="${esc(label)}" aria-label="${esc(label)}">${ic(icon)}${text ? `<span dir="ltr">${esc(text)}</span>` : ''}</a>`).join('')}</div>` : '';
 }
 function initCard(i) {
   return `<a class="card init-card" href="#/initiative/${i.id}">
     <div class="init-card-top">${initLogo(i)}<div class="grow"><h3 class="clamp-2">${esc(i.name)}</h3>
-      <div class="muted small">${i.instagram ? `${ic('instagram')} @${esc(String(i.instagram).replace(/^@/, ''))}` : esc(count(i.events_count, '{n} event', '{n} events'))}</div></div></div>
-    ${i.description ? `<p class="muted small clamp-2">${esc(i.description)}</p>` : ''}
+      <div class="muted small">${i.instagram ? `${ic('instagram')} <bdi dir="ltr">@${esc(String(i.instagram).replace(/^@/, ''))}</bdi>` : esc(count(i.events_count, '{n} event', '{n} events'))}</div></div></div>
+    ${i.description ? `<p class="muted small clamp-2" dir="auto">${esc(i.description)}</p>` : ''}
     <div class="meta">${leadsIt(i) ? pill(t('You lead'), 'gold', 'star') : ''}${i.upcoming ? pill(count(i.upcoming, '{n} upcoming', '{n} upcoming'), 'accent', 'calendar') : ''}${pill(count(i.events_count, '{n} event', '{n} events'), 'grey', 'sparkle')}</div></a>`;
 }
 function initForm(hubId, ini) {
@@ -386,8 +417,8 @@ function initForm(hubId, ini) {
       <span class="hint">${esc(t('Leads can edit this initiative and run its events. They cannot manage the rest of the hub.'))}</span>
       <div id="leadBox" class="stack-sm"></div><div id="leadPicker"></div></div>` : ''}
     <details class="more-links" ${hasMore ? 'open' : ''}><summary>${ic('link')}${esc(t('More links'))}</summary>
-      <div class="two">${INIT_LINKS.map(([k, label, icon]) => `<label class="with-ic">${ic(icon)}<span class="sr-only">${esc(label)}</span>
-        <input name="link_${k}" value="${esc(links[k])}" placeholder="${esc(label)}" inputmode="url" autocomplete="off" /></label>`).join('')}</div></details>
+      <div class="two">${INIT_LINKS.map(([k, label, icon]) => `<label class="with-ic">${ic(icon)}<span class="sr-only">${esc(t(label))}</span>
+        <input name="link_${k}" value="${esc(links[k])}" placeholder="${esc(t(label))}" inputmode="url" autocomplete="off" /></label>`).join('')}</div></details>
     <div class="error" id="inErr"></div>
     <div class="row end"><button class="btn" id="inSave">${esc(ini.id ? t('Save changes') : t('Create initiative'))}</button></div></form>`, (box, close) => {
     const input = $('#logoInput', box);
@@ -727,7 +758,7 @@ routes[''] = async (_, query) => {
   const [stats, countries, hubs, events] = await Promise.all([api('/stats'), api('/countries'), api('/hubs'), api('/events')]);
   const ql = q.toLowerCase();
   const list = hubs.filter(h => (!country || h.country === country) &&
-    (!ql || [h.name, h.city, h.country, countryName(h.country), h.description].join(' ').toLowerCase().includes(ql)));
+    (!ql || [h.name, hubName(h.name, h.country), h.city, h.country, countryName(h.country), h.description].join(' ').toLowerCase().includes(ql)));
   const mine = (ME.registrations || []).filter(e => !isPast(e.starts_at));
   const first = ME.user.name.split(' ')[0];
   app.innerHTML = `
@@ -793,7 +824,7 @@ routes.hub = async id => {
       <nav class="crumbs"><a href="#/">${esc(t('Hubs'))}</a>${ic('chevron', 'flip')}<a href="#/?country=${encodeURIComponent(hub.country)}">${esc(countryName(hub.country))}</a></nav>
       <div class="hub-head">
         <div class="hub-flag lg">${flag(hub.country)}</div>
-        <div class="grow"><h1>${esc(hub.name)}</h1><p>${ic('pin')} ${place(hub.city, hub.country)}</p></div>
+        <div class="grow"><h1>${esc(hubName(hub.name, hub.country))}</h1><p>${ic('pin')} ${place(hub.city, hub.country)}</p></div>
         <div class="hub-side"><a class="score-chip" href="#/leaderboard" title="${esc(t('Leaderboard'))}">
           <span class="score-ic">${ic('trophy')}</span>
           <span class="score-txt"><b>${score?.score ?? 0}</b><small>${esc(t('Points'))}</small></span>
@@ -823,8 +854,8 @@ routes.hub = async id => {
       <div id="tabBody"></div>
     </div>
     <aside class="side">
-      <div class="card"><h3>${esc(t('About'))}</h3><p class="muted pre">${esc(hub.description || t('No description yet.'))}</p>
-        ${hub.instagram ? `<a class="link-row" target="_blank" rel="noopener noreferrer" href="https://instagram.com/${encodeURIComponent(hub.instagram.replace(/^@/, ''))}">${ic('instagram')}${esc(hub.instagram)}</a>` : ''}</div>
+      <div class="card"><h3>${esc(t('About'))}</h3><p class="muted pre" dir="auto">${esc(hub.description || t('No description yet.'))}</p>
+        ${hub.instagram ? `<a class="link-row" target="_blank" rel="noopener noreferrer" href="https://instagram.com/${encodeURIComponent(hub.instagram.replace(/^@/, ''))}">${ic('instagram')}<bdi dir="ltr">${esc(hub.instagram)}</bdi></a>` : ''}</div>
       <div class="card"><h3>${esc(t('Hub coordinator'))}</h3>${coordinator ? `<div class="person">${avatar(coordinator)}
         <div class="grow"><b>${esc(coordinator.name)}</b>${canManage ? `<button class="icon-btn sm" data-ltags="${esc(coordinator.id)}" aria-label="${esc(t('Roles'))}" title="${esc(t('Roles'))}">${ic('tag')}</button>` : ''}
           ${roleTags(coordinator.tags)}
@@ -974,14 +1005,14 @@ routes.event = async id => {
   <div class="event-hero ${e.poster_url ? 'has-poster' : ''}">
     ${e.poster_url ? `<div class="event-hero-bg" style="background-image:url('${esc(e.poster_url)}')"></div>` : ''}
     <div class="inner">
-      <nav class="crumbs"><a href="#/hub/${e.hub_id}">${flag(e.country)} ${esc(e.hub_name)}</a>${ic('chevron', 'flip')}<span>${esc(t('Event'))}</span></nav>
+      <nav class="crumbs"><a href="#/hub/${e.hub_id}">${flag(e.country)} ${esc(hubName(e.hub_name, e.country))}</a>${ic('chevron', 'flip')}<span>${esc(t('Event'))}</span></nav>
       <div class="event-hero-grid">
         ${e.poster_url ? `<button class="poster-full" id="posterBtn" aria-label="${esc(t('View poster'))}"><img src="${esc(e.poster_url)}" alt="${esc(t('Event poster'))}" /></button>` : ''}
         <div>
           <div class="meta">${e.initiative_name ? `<a class="pill on-dark" href="#/initiative/${esc(e.initiative_id)}">${ic('rocket')}${esc(e.initiative_name)}</a>` : ''}${e.category ? pill(t(e.category), 'on-dark') : ''}${eventStatus(e)}${e.members_only ? pill(t('Members only'), 'gold', 'lock') : ''}</div>
           <h1>${esc(e.title)}</h1>
           <p class="hero-sub">${ic('calendar')} ${esc(fmtDay(e.starts_at))}</p>
-          <p class="hero-sub">${ic('clock')} ${esc(fmtTime(e.starts_at))}${e.ends_at ? ' – ' + esc(fmtTime(e.ends_at)) : ''}</p>
+          <p class="hero-sub">${ic('clock')} <bdi>${esc(fmtTime(e.starts_at))}</bdi>${e.ends_at ? ' – <bdi>' + esc(fmtTime(e.ends_at)) + '</bdi>' : ''}</p>
         </div>
       </div>
     </div>
@@ -989,7 +1020,7 @@ routes.event = async id => {
   <div class="layout">
     <div class="card">
       <h3>${esc(t('About this event'))}</h3>
-      <p class="pre">${esc(e.description || t('No description yet.'))}</p>
+      <p class="pre" dir="auto">${esc(e.description || t('No description yet.'))}</p>
       <div class="facts">
         <div class="fact">${ic('pin')}<div><span>${esc(t('Location'))}</span><b>${esc(e.location || t('To be announced'))}</b></div></div>
         <div class="fact">${ic('users')}<div><span>${esc(t('Registered'))}</span><b>${e.registered_count}${e.capacity ? ` / ${e.capacity}` : ''}</b>
@@ -1070,13 +1101,13 @@ routes.leaderboard = async () => {
   const max = Math.max(1, ...hubs.map(h => h.score));
   const [a, b, c] = hubs;
   const pod = (h, place, cls) => h ? `<a class="card pod ${cls}" href="#/hub/${h.id}"><div class="pod-place">${place}</div>
-    <div class="hub-flag">${flag(h.country)}</div><h3>${esc(h.name)}</h3><div class="muted small">${esc(countryName(h.country))}</div>
+    <div class="hub-flag">${flag(h.country)}</div><h3>${esc(hubName(h.name, h.country))}</h3><div class="muted small">${esc(countryName(h.country))}</div>
     <div class="pts">${h.score}</div><div class="small muted">${esc(t('points'))}</div></a>` : '<div></div>';
   app.innerHTML = `<div class="page-head"><div class="inner"><h1>${esc(t('Most active hubs'))}</h1>
     <p>${esc(t('Each event a hub has held earns {a} points, plus {b} point for every person who attended.', { a: rules.perEvent, b: rules.perAttendee }))}</p></div></div>
     <div class="podium">${pod(b, 2, 'p2')}${pod(a, 1, 'p1')}${pod(c, 3, 'p3')}</div>
     <div class="table-wrap"><table><thead><tr><th>#</th><th>${esc(t('Hub'))}</th><th class="hide-sm">${esc(t('Events held'))}</th><th class="hide-sm">${esc(t('Attendees'))}</th><th class="w-40">${esc(t('Score'))}</th></tr></thead><tbody>
-    ${hubs.map(h => `<tr><td><b>${h.rank}</b></td><td><a class="hub-link" href="#/hub/${h.id}">${flag(h.country)}<span><b>${esc(h.name)}</b><small class="muted">${esc(countryName(h.country))}</small></span></a></td>
+    ${hubs.map(h => `<tr><td><b>${h.rank}</b></td><td><a class="hub-link" href="#/hub/${h.id}">${flag(h.country)}<span><b>${esc(hubName(h.name, h.country))}</b><small class="muted">${esc(countryName(h.country))}</small></span></a></td>
       <td class="hide-sm">${h.past_events}</td><td class="hide-sm">${h.attendees}</td>
       <td><div class="score-cell"><div class="bar"><i style="width:${(h.score / max) * 100}%"></i></div><b>${h.score}</b></div></td></tr>`).join('')}
     </tbody></table></div>`;
@@ -1089,10 +1120,10 @@ routes.initiative = async id => {
   const upcoming = events.filter(e => !isPast(e.starts_at)).reverse(), past = events.filter(e => isPast(e.starts_at));
   app.innerHTML = `
   <div class="page-head init-head"><div class="inner">
-    <nav class="crumbs"><a href="#/hub/${esc(hub.id)}">${flag(hub.country)} ${esc(hub.name)}</a>${ic('chevron', 'flip')}<span>${esc(t('Initiative'))}</span></nav>
+    <nav class="crumbs"><a href="#/hub/${esc(hub.id)}">${flag(hub.country)} ${esc(hubName(hub.name, hub.country))}</a>${ic('chevron', 'flip')}<span>${esc(t('Initiative'))}</span></nav>
     <div class="hub-head">
       ${initLogo(i, 'lg')}
-      <div class="grow"><h1>${esc(i.name)}</h1><p>${ic('pin')} ${esc(hub.name)} · ${place(hub.city, hub.country)}</p></div>
+      <div class="grow"><h1>${esc(i.name)}</h1><p>${ic('pin')} ${esc(hubName(hub.name, hub.country))} · ${place(hub.city, hub.country)}</p></div>
       ${canEdit ? `<div class="hub-side">${isLead && !canManage ? `<span class="pill on-dark">${ic('star')}${esc(t('You lead this initiative'))}</span>` : ''}
         <button class="btn white" id="editInit">${ic('edit')}${esc(t('Edit'))}</button>
         ${canManage ? `<button class="btn white ghosty" id="delInit" aria-label="${esc(t('Delete'))}">${ic('trash')}</button>` : ''}</div>` : ''}
@@ -1108,7 +1139,7 @@ routes.initiative = async id => {
         <div class="grid events">${past.map(e => eventCard(e, { showHub: false })).join('')}</div>` : ''}
     </div>
     <aside class="side">
-      <div class="card"><h3>${esc(t('About'))}</h3><p class="muted pre">${esc(i.description || t('No description yet.'))}</p></div>
+      <div class="card"><h3>${esc(t('About'))}</h3><p class="muted pre" dir="auto">${esc(i.description || t('No description yet.'))}</p></div>
       ${leadsList.length || canManage ? `<div class="card"><h3>${esc(t('Initiative leads'))}</h3>
         ${leadsList.length ? `<div class="stack-sm">${leadsList.map(x => `<div class="person sm">${avatar(x, 'sm')}<div class="grow"><b>${esc(x.name)}</b>
           <a class="link-row small" href="mailto:${esc(x.email)}">${ic('mail')}${esc(x.email)}</a></div></div>`).join('')}</div>`
@@ -1116,10 +1147,10 @@ routes.initiative = async id => {
       <div class="card"><h3>${esc(t('Activity'))}</h3>
         <div class="kv"><span>${esc(t('Events held'))}</span><b>${i.past_events}</b></div>
         <div class="kv"><span>${esc(t('Upcoming events'))}</span><b>${i.upcoming}</b></div></div>
-      ${siblings.length ? `<div class="card"><h3>${esc(t('More from {hub}', { hub: hub.name }))}</h3><div class="stack-sm">
+      ${siblings.length ? `<div class="card"><h3>${esc(t('More from {hub}', { hub: hubName(hub.name, hub.country) }))}</h3><div class="stack-sm">
         ${siblings.map(x => `<a class="person sm link-card" href="#/initiative/${esc(x.id)}">${initLogo(x, 'sm')}<div class="grow"><b>${esc(x.name)}</b>
           <div class="small muted">${esc(count(x.events_count, '{n} event', '{n} events'))}</div></div></a>`).join('')}</div></div>` : ''}
-      <a class="btn ghost block" href="#/hub/${esc(hub.id)}">${ic('back', 'flip')}${esc(t('Back to {hub}', { hub: hub.name }))}</a>
+      <a class="btn ghost block" href="#/hub/${esc(hub.id)}">${ic('back', 'flip')}${esc(t('Back to {hub}', { hub: hubName(hub.name, hub.country) }))}</a>
     </aside>
   </div>`;
   $('#editInit')?.addEventListener('click', () => initForm(hub.id, i));
@@ -1162,9 +1193,9 @@ routes.profile = async () => {
       <div class="card"><h3>${esc(t('About me'))}</h3><p class="muted pre">${esc(u.bio || t('Add a short bio from Edit profile.'))}</p>
         ${u.country ? `<div class="link-row">${flag(u.country)} ${place(u.city, u.country)}</div>` : ''}
         ${u.phone ? `<div class="link-row">${ic('phone')}${esc(u.phone)}</div>` : ''}</div>
-      ${coordinating.length ? `<div class="card"><h3>${esc(t('Hubs you coordinate'))}</h3>${coordinating.map(h => `<a class="link-row" href="#/hub/${h.id}">${flag(h.country)}${esc(h.name)}</a>`).join('')}</div>` : ''}
+      ${coordinating.length ? `<div class="card"><h3>${esc(t('Hubs you coordinate'))}</h3>${coordinating.map(h => `<a class="link-row" href="#/hub/${h.id}">${flag(h.country)}${esc(hubName(h.name, h.country))}</a>`).join('')}</div>` : ''}
       ${(ME.leading || []).length ? `<div class="card"><h3>${esc(t('Initiatives you lead'))}</h3><div class="stack-sm">${ME.leading.map(x => `<a class="person sm link-card" href="#/initiative/${esc(x.id)}">
-        ${initLogo(x, 'sm')}<div class="grow"><b>${esc(x.name)}</b><div class="small muted">${flag(x.country)} ${esc(x.hub_name)}</div></div></a>`).join('')}</div></div>` : ''}
+        ${initLogo(x, 'sm')}<div class="grow"><b>${esc(x.name)}</b><div class="small muted">${flag(x.country)} ${esc(hubName(x.hub_name, x.country))}</div></div></a>`).join('')}</div></div>` : ''}
     </aside>
   </div>`;
   const body = $('#pbody');
@@ -1175,7 +1206,7 @@ routes.profile = async () => {
         empty(esc(t('You haven’t registered for anything yet.')), 'calendar', `<a class="btn sm" href="#/events">${esc(t('Browse events'))}</a>`)}</div>
       ${past.length ? `<h3 class="sub">${esc(t('Past'))}</h3><div class="grid events">${past.map(e => eventCard(e)).join('')}</div>` : ''}`;
     if (tab === 'hubs') body.innerHTML = `<div class="grid">${myHubs.map(h => `<a class="card hub-card" href="#/hub/${h.id}"><div class="hub-card-top">
-        <div class="hub-flag">${flag(h.country)}</div><div class="grow"><h3>${esc(h.name)}</h3><div class="muted small">${place(h.city, h.country)}</div></div></div>
+        <div class="hub-flag">${flag(h.country)}</div><div class="grow"><h3>${esc(hubName(h.name, h.country))}</h3><div class="muted small">${place(h.city, h.country)}</div></div></div>
         <div class="meta">${h.lead ? pill(t('Coordinator'), 'gold', 'star') : h.status === 'approved' ? pill(t('Member'), 'ok', 'check') : pill(t('Pending approval'), 'grey', 'clock')}${roleTags(h.tags)}</div></a>`).join('') ||
         empty(esc(t('You’re not a member of a hub yet.')), 'users', `<a class="btn sm" href="#/">${esc(t('Explore hubs'))}</a>`)}</div>`;
     if (tab === 'edit') {
@@ -1308,12 +1339,12 @@ routes.admin = async (_, query) => {
       <tbody id="hbody"></tbody></table></div>`;
     const draw = () => {
       const q = $('#hq').value.toLowerCase();
-      $('#hbody').innerHTML = d.hubs.filter(h => !q || [h.name, h.city, h.country, countryName(h.country)].join(' ').toLowerCase().includes(q)).map(h => `<tr>
-        <td><a class="hub-link" href="#/hub/${h.id}">${flag(h.country)}<span><b>${esc(h.name)}</b><small class="muted">${place(h.city, h.country)}</small></span></a></td>
+      $('#hbody').innerHTML = d.hubs.filter(h => !q || [h.name, hubName(h.name, h.country), h.city, h.country, countryName(h.country)].join(' ').toLowerCase().includes(q)).map(h => `<tr>
+        <td><a class="hub-link" href="#/hub/${h.id}">${flag(h.country)}<span><b>${esc(hubName(h.name, h.country))}</b><small class="muted">${place(h.city, h.country)}</small></span></a></td>
         <td>${h.coordinator_name ? `${esc(h.coordinator_name)}<div class="small muted">${esc(h.coordinator_email)}</div>` : `<span class="muted">${esc(t('Not assigned'))}</span>`}</td>
         <td>${h.members_count}</td><td>${h.events_count}</td><td>${pill('#' + h.rank + ' · ' + h.score, 'gold')}</td>
         <td><div class="row nowrap end"><button class="icon-btn" data-edit="${h.id}" aria-label="${esc(t('Edit'))}" title="${esc(t('Edit'))}">${ic('edit')}</button>
-          <button class="icon-btn danger-text" data-del="${h.id}" data-name="${esc(h.name)}" aria-label="${esc(t('Delete'))}" title="${esc(t('Delete'))}">${ic('trash')}</button></div></td></tr>`).join('')
+          <button class="icon-btn danger-text" data-del="${h.id}" data-name="${esc(hubName(h.name, h.country))}" aria-label="${esc(t('Delete'))}" title="${esc(t('Delete'))}">${ic('trash')}</button></div></td></tr>`).join('')
         || `<tr><td colspan="6">${empty(esc(t('No hubs match your search.')), 'search')}</td></tr>`;
       body.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => hubForm(d.hubs.find(h => String(h.id) === b.dataset.edit)));
       body.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
@@ -1328,7 +1359,7 @@ routes.admin = async (_, query) => {
   if (tab === 'requests') {
     body.innerHTML = d.pending.length ? `<div class="list">${d.pending.map(p => `<div class="card person-row">
       ${avatar(p)}<div class="grow"><b>${esc(p.name)}</b><div class="small muted">${esc(p.email)}</div></div>
-      <a class="small" href="#/hub/${p.hub_id}">${esc(p.hub_name)}</a><span class="small muted hide-sm">${esc(fmtShort(p.created_at))}</span>
+      <a class="small" href="#/hub/${p.hub_id}">${esc(hubName(p.hub_name))}</a><span class="small muted hide-sm">${esc(fmtShort(p.created_at))}</span>
       <button class="btn sm" data-ok="${p.hub_id}:${p.user_id}">${ic('check')}${esc(t('Approve'))}</button>
       <button class="btn sm danger" data-no="${p.hub_id}:${p.user_id}">${esc(t('Decline'))}</button></div>`).join('')}</div>` : empty(esc(t('No pending requests.')), 'check');
     body.querySelectorAll('[data-ok],[data-no]').forEach(b => b.onclick = async () => {
@@ -1354,7 +1385,7 @@ routes.admin = async (_, query) => {
       $('#ucount').textContent = count(list.length, '{n} account', '{n} accounts');
       $('#ubody').innerHTML = list.map(u => `<tr><td><div class="person">${avatar(u, 'sm')}<div><b>${esc(u.name)}</b><div class="small muted">${esc(u.email)}</div></div></div></td>
         <td class="hide-sm">${u.country ? `${flag(u.country)} ${esc(countryName(u.country))}` : '<span class="muted">—</span>'}</td>
-        <td class="small hide-sm">${esc(u.hubs || '—')}</td>
+        <td class="small hide-sm">${esc(u.hubs ? String(u.hubs).split(/,\s*/).map(n => { const pend = / \(pending\)$/.test(n); return hubName(n.replace(/ \(pending\)$/, '')) + (pend ? ` (${t('Pending')})` : ''); }).join(SETTINGS.lang === 'ar' ? '، ' : ', ') : '—')}</td>
         <td>${u.id === ME.user.id ? roleBadge(u.role) : `<select class="input role-select" data-role="${u.id}" aria-label="${esc(t('Role'))}">
           ${['user', 'coordinator', 'admin', 'super_admin'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${esc(ROLE_LABEL(r))}</option>`).join('')}</select>`}</td>
         <td>${u.id === ME.user.id || u.role === 'super_admin' ? '' : `<button class="icon-btn danger-text" data-udel="${u.id}" data-name="${esc(u.name)}" aria-label="${esc(t('Delete'))}">${ic('trash')}</button>`}</td></tr>`).join('')
@@ -1398,7 +1429,7 @@ function userPicker(container, { onPick, placeholder }) {
 }
 
 function memberForm(hub) {
-  modal(t('Add member to {hub}', { hub: hub.name }), `
+  modal(t('Add member to {hub}', { hub: hubName(hub.name, hub.country) }), `
     <p class="muted small">${esc(t('Search for people who already have an account. New people need to sign up first.'))}</p>
     <div id="pickerBox"></div><div id="picked"></div>`, (box, close) => {
     userPicker($('#pickerBox', box), {
@@ -1573,7 +1604,7 @@ async function router(opts = {}) {
   app.classList.toggle('animate', isNewPage && !opts.quiet);
   if (isNewPage && !opts.quiet) { animateIn(app); if (!opts.keepScroll) window.scrollTo(0, 0); $('#app').focus({ preventScroll: true }); }
   document.title = (name && name !== '' ? t({ hub: 'Hub', event: 'Event', events: 'Events', leaderboard: 'Leaderboard', profile: 'My profile',
-    settings: 'Settings', admin: 'Admin', login: 'Sign in', signup: 'Create account', welcome: 'Welcome', initiative: 'Initiative' }[name] || 'Hubs') + ' · ' : '') + 'Al Sharq Hubs';
+    settings: 'Settings', admin: 'Admin', login: 'Sign in', signup: 'Create account', welcome: 'Welcome', initiative: 'Initiative' }[name] || 'Hubs') + ' · ' : '') + t('Al Sharq Hubs');
 }
 window.addEventListener('hashchange', () => { Sound.play('nav'); router(); });
 async function loadMe(applyServerSettings = false) {
