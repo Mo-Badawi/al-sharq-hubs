@@ -107,6 +107,7 @@ const ICONS = {
   star: '<path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/>',
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/>',
 };
 const ic = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -247,6 +248,49 @@ const avatar = (u, size = '') => u?.avatar_url
   : `<span class="av ${size}" aria-hidden="true">${esc(initials(u?.name))}</span>`;
 const roleBadge = role => role && role !== 'user' ? `<span class="role-badge r-${role}">${role === 'coordinator' ? ic('star') : ic('shield')}${esc(ROLE_LABEL(role))}</span>` : '';
 const empty = (msg, icon = 'sparkle', action = '') => `<div class="empty">${ic(icon)}<p>${msg}</p>${action}</div>`;
+// Role tags people hold inside a hub. Presets are translated; custom roles show as typed.
+const ROLE_PRESETS = ['Social media', 'Session mentor', 'Video editor', 'Graphic designer', 'Photographer', 'Content writer',
+  'Event organizer', 'Logistics', 'Public relations', 'Treasurer'];
+const roleTags = (tags, cls = '') => (tags && tags.length
+  ? `<span class="role-tags ${cls}">${tags.map(x => `<span class="tag">${ic('tag')}${esc(t(x))}</span>`).join('')}</span>` : '');
+function tagEditor(name, current, suggestions, onSave) {
+  let picked = [...(current || [])];
+  const options = () => [...new Set([...ROLE_PRESETS, ...(suggestions || []), ...picked])];
+  modal(t('Roles for {name}', { name }), `<div class="form">
+    <p class="muted small">${esc(t('Pick one or more roles, or add your own. Leave empty for a normal member.'))}</p>
+    <div class="tag-pick" id="tagPick"></div>
+    <form class="row nowrap" id="tagAdd"><input class="input" name="tag" maxlength="30" placeholder="${esc(t('Add a custom role…'))}" autocomplete="off" />
+      <button class="btn outline">${ic('plus')}${esc(t('Add'))}</button></form>
+    <div class="error" id="tagErr"></div>
+    <div class="row end"><button type="button" class="btn" id="tagSave">${esc(t('Save roles'))}</button></div></div>`, (box, close) => {
+    const draw = () => {
+      $('#tagPick', box).innerHTML = options().map(x => `<button type="button" class="chip tag-chip ${picked.includes(x) ? 'on' : ''}" aria-pressed="${picked.includes(x)}" data-tag="${esc(x)}">
+        ${picked.includes(x) ? ic('check') : ic('tag')}${esc(t(x))}</button>`).join('');
+      $$('[data-tag]', box).forEach(b => b.onclick = () => {
+        const x = b.dataset.tag;
+        if (picked.includes(x)) picked = picked.filter(y => y !== x);
+        else if (picked.length >= 8) { $('#tagErr', box).textContent = t('A person can have up to 8 roles.'); return; }
+        else picked.push(x);
+        $('#tagErr', box).textContent = ''; Sound.play('toggle'); draw();
+      });
+    };
+    $('#tagAdd', box).onsubmit = ev => {
+      ev.preventDefault();
+      const x = String(formData(ev.target).tag || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+      if (!x) return;
+      if (!picked.some(y => y.toLowerCase() === x.toLowerCase())) {
+        if (picked.length >= 8) { $('#tagErr', box).textContent = t('A person can have up to 8 roles.'); return; }
+        picked.push(x);
+      }
+      ev.target.reset(); draw();
+    };
+    $('#tagSave', box).onclick = ev => withBusy(ev.currentTarget, async () => {
+      try { await onSave(picked); close(); toast(t('Roles saved')); }
+      catch (err) { $('#tagErr', box).textContent = err.message; Sound.play('error'); }
+    });
+    draw();
+  });
+}
 const pill = (text, cls = '', icon = '') => `<span class="pill ${cls}">${icon ? ic(icon) : ''}${esc(text)}</span>`;
 
 function hubCard(h) {
@@ -595,7 +639,7 @@ routes.hubs = (_, query) => { location.replace('#/' + (query.toString() ? '?' + 
 routes.hub = async id => {
   const d = await api('/hubs/' + id);
   const { hub, coordinator, score, events, canManage, myMembership, members } = d;
-  const coCoordinators = d.coCoordinators || [];
+  const coCoordinators = d.coCoordinators || [], hubTags = d.hubTags || [], myTags = d.myTags || [];
   const upcoming = events.filter(e => !isPast(e.starts_at)).reverse(), past = events.filter(e => isPast(e.starts_at));
   const approved = (members || []).filter(m => m.status === 'approved'), pending = (members || []).filter(m => m.status === 'pending');
   const action = canManage
@@ -610,8 +654,11 @@ routes.hub = async id => {
       <div class="hub-head">
         <div class="hub-flag lg">${flag(hub.country)}</div>
         <div class="grow"><h1>${esc(hub.name)}</h1><p>${ic('pin')} ${place(hub.city, hub.country)}</p></div>
-        <div class="score-badge"><b>${score?.score ?? 0}</b><span>${esc(t('Points'))} · #${score?.rank ?? '–'}</span></div>
-        <div>${action}</div>
+        <div class="hub-side"><a class="score-chip" href="#/leaderboard" title="${esc(t('Leaderboard'))}">
+          <span class="score-ic">${ic('trophy')}</span>
+          <span class="score-txt"><b>${score?.score ?? 0}</b><small>${esc(t('Points'))}</small></span>
+          <span class="score-rank">#${score?.rank ?? '–'}</span></a>
+          <div>${action}</div></div>
       </div>
     </div>
   </div>
@@ -633,12 +680,15 @@ routes.hub = async id => {
       <div class="card"><h3>${esc(t('About'))}</h3><p class="muted pre">${esc(hub.description || t('No description yet.'))}</p>
         ${hub.instagram ? `<a class="link-row" target="_blank" rel="noopener noreferrer" href="https://instagram.com/${encodeURIComponent(hub.instagram.replace(/^@/, ''))}">${ic('instagram')}${esc(hub.instagram)}</a>` : ''}</div>
       <div class="card"><h3>${esc(t('Hub coordinator'))}</h3>${coordinator ? `<div class="person">${avatar(coordinator)}
-        <div><b>${esc(coordinator.name)}</b>
+        <div class="grow"><b>${esc(coordinator.name)}</b>${canManage ? `<button class="icon-btn sm" data-ltags="${esc(coordinator.id)}" aria-label="${esc(t('Roles'))}" title="${esc(t('Roles'))}">${ic('tag')}</button>` : ''}
+          ${roleTags(coordinator.tags)}
           <a class="link-row small" href="mailto:${esc(coordinator.email)}">${ic('mail')}${esc(coordinator.email)}</a>
           ${coordinator.phone ? `<a class="link-row small" href="tel:${esc(coordinator.phone)}">${ic('phone')}${esc(coordinator.phone)}</a>` : ''}</div></div>`
         : `<p class="muted">${esc(t('Not assigned yet.'))}</p>`}
         ${coCoordinators.length ? `<h4 class="sub-label">${esc(t('Co-coordinators'))}</h4>${coCoordinators.map(c => `<div class="person sm">${avatar(c, 'sm')}
-          <div><b>${esc(c.name)}</b><a class="link-row small" href="mailto:${esc(c.email)}">${ic('mail')}${esc(c.email)}</a></div></div>`).join('')}` : ''}</div>
+          <div class="grow"><b>${esc(c.name)}</b>${canManage ? `<button class="icon-btn sm" data-ltags="${esc(c.id)}" aria-label="${esc(t('Roles'))}" title="${esc(t('Roles'))}">${ic('tag')}</button>` : ''}
+          ${roleTags(c.tags)}<a class="link-row small" href="mailto:${esc(c.email)}">${ic('mail')}${esc(c.email)}</a></div></div>`).join('')}` : ''}</div>
+      ${myTags.length && !canManage ? `<div class="card"><h3>${esc(t('Your roles'))}</h3>${roleTags(myTags)}</div>` : ''}
       <div class="card"><h3>${esc(t('Activity'))}</h3>
         <div class="kv"><span>${esc(t('Events held'))}</span><b>${score?.past_events ?? 0}</b></div>
         <div class="kv"><span>${esc(t('Attendees'))}</span><b>${score?.attendees ?? 0}</b></div>
@@ -649,8 +699,9 @@ routes.hub = async id => {
 
   const body = $('#tabBody');
   const memberRows = (list, isPending) => list.length ? `<div class="list">${list.map(m => `<div class="card person-row">
-      ${avatar(m)}<div class="grow"><b>${esc(m.name)}</b><div class="small muted">${esc(m.email)}${m.phone ? ' · ' + esc(m.phone) : ''}</div></div>
+      ${avatar(m)}<div class="grow"><b>${esc(m.name)}</b><div class="small muted">${esc(m.email)}${m.phone ? ' · ' + esc(m.phone) : ''}</div>${roleTags(m.tags)}</div>
       <span class="small muted hide-sm">${esc(fmtShort(m.created_at))}</span>
+      ${isPending ? '' : `<button class="btn sm outline" data-tags="${m.id}">${ic('tag')}<span class="hide-sm">${esc(t('Roles'))}</span></button>`}
       ${isPending ? `<button class="btn sm" data-approve="${m.id}">${ic('check')}${esc(t('Approve'))}</button>` : ''}
       <button class="btn sm danger" data-remove="${m.id}" data-name="${esc(m.name)}">${esc(isPending ? t('Decline') : t('Remove'))}</button></div>`).join('')}</div>`
     : empty(esc(isPending ? t('No pending requests.') : t('No members yet.')), 'users');
@@ -661,6 +712,10 @@ routes.hub = async id => {
       : tab === 'past' ? `<div class="grid events">${past.map(e => eventCard(e, { showHub: false })).join('') || empty(esc(t('No past events yet.')), 'calendar')}</div>`
       : tab === 'members' ? `<p class="notice">${ic('lock')}${esc(t('Private: only this hub’s coordinator and admins can see the member list.'))}</p>${memberRows(approved, false)}`
       : memberRows(pending, true);
+    body.querySelectorAll('[data-tags]').forEach(b => b.onclick = () => {
+      const m = approved.find(x => String(x.id) === b.dataset.tags);
+      tagEditor(m.name, m.tags, hubTags, async tags => { await api(`/hubs/${hub.id}/members/${m.id}/tags`, { method: 'PUT', body: { tags } }); router({ quiet: true, tab }); });
+    });
     body.querySelectorAll('[data-approve],[data-remove]').forEach(b => b.onclick = async () => {
       const uid = b.dataset.approve || b.dataset.remove;
       if (b.dataset.remove && !(await confirmDialog(t('Remove {name} from this hub?', { name: b.dataset.name }), { confirmText: t('Remove'), danger: true }))) return;
@@ -682,6 +737,10 @@ routes.hub = async id => {
   });
   $('#addEvent')?.addEventListener('click', () => eventForm(hub.id));
   $('#addMember')?.addEventListener('click', () => memberForm(hub));
+  $$('[data-ltags]').forEach(b => b.onclick = () => {
+    const lead = [coordinator, ...coCoordinators].find(x => x && String(x.id) === b.dataset.ltags);
+    tagEditor(lead.name, lead.tags, hubTags, async tags => { await api(`/hubs/${hub.id}/leads/${lead.id}/tags`, { method: 'PUT', body: { tags } }); router({ quiet: true, keepScroll: true }); });
+  });
   $('#editHub')?.addEventListener('click', () => (isAdmin() ? hubForm({ ...hub, co: coCoordinators }) : hubDetailsForm(hub)));
 };
 
@@ -868,7 +927,7 @@ routes.profile = async () => {
       ${past.length ? `<h3 class="sub">${esc(t('Past'))}</h3><div class="grid events">${past.map(e => eventCard(e)).join('')}</div>` : ''}`;
     if (tab === 'hubs') body.innerHTML = `<div class="grid">${memberships.map(h => `<a class="card hub-card" href="#/hub/${h.id}"><div class="hub-card-top">
         <div class="hub-flag">${flag(h.country)}</div><div class="grow"><h3>${esc(h.name)}</h3><div class="muted small">${place(h.city, h.country)}</div></div></div>
-        <div class="meta">${h.status === 'approved' ? pill(t('Member'), 'ok', 'check') : pill(t('Pending approval'), 'grey', 'clock')}</div></a>`).join('') ||
+        <div class="meta">${h.status === 'approved' ? pill(t('Member'), 'ok', 'check') : pill(t('Pending approval'), 'grey', 'clock')}${roleTags(h.tags)}</div></a>`).join('') ||
         empty(esc(t('You’re not a member of a hub yet.')), 'users', `<a class="btn sm" href="#/">${esc(t('Explore hubs'))}</a>`)}</div>`;
     if (tab === 'edit') {
       body.innerHTML = `<form class="card form" id="pf">
@@ -1273,7 +1332,7 @@ function animateIn(root) {
   if (!motionOn()) return;
   root.querySelectorAll('.grid, .list, .kpis, .podium, tbody, .chips, .scroller, .opt-grid, .settings').forEach(group =>
     [...group.children].forEach((el, i) => el.style.setProperty('--i', Math.min(i, 12))));
-  root.querySelectorAll('.stat b, .kpi b, .score-badge b, .pod .pts').forEach(countUp);
+  root.querySelectorAll('.stat b, .kpi b, .score-chip b, .pod .pts').forEach(countUp);
 }
 function countUp(el) {
   const target = parseInt(el.textContent, 10);

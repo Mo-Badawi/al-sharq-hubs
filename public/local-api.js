@@ -45,6 +45,15 @@
 
   // ---------- storage ----------
   let db = null;
+  function cleanTags(list) {
+    const out = [];
+    for (const x of Array.isArray(list) ? list : []) {
+      const v = String(x || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+      if (v && !out.some(y => y.toLowerCase() === v.toLowerCase())) out.push(v);
+    }
+    if (out.length > 8) fail(400, 'A person can have up to 8 roles.');
+    return out;
+  }
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(db)); }
     catch { fail(507, 'This device’s demo storage is full. Use a smaller image or reset the demo.'); }
@@ -193,8 +202,8 @@
       return {
         user: { id: u.id, name: u.name, email: u.email, phone: u.phone, country: u.country, city: u.city, bio: u.bio, role: u.role,
           settings: u.settings, created_at: u.created_at, avatar_url: u.avatar || null },
-        memberships: db.memberships.filter(m => m.user_id === u.id).map(m => { const h = hubById(m.hub_id); return { status: m.status, id: h.id, name: h.name, country: h.country, city: h.city }; }),
-        coordinating: db.hubs.filter(h => leads(u, h)).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city })),
+        memberships: db.memberships.filter(m => m.user_id === u.id).map(m => { const h = hubById(m.hub_id); return { status: m.status, tags: m.tags || [], id: h.id, name: h.name, country: h.country, city: h.city }; }),
+        coordinating: db.hubs.filter(h => leads(u, h)).map(h => ({ tags: (h.lead_tags || {})[u.id] || [], id: h.id, name: h.name, country: h.country, city: h.city })),
         registrations: db.registrations.filter(r => r.user_id === u.id).map(r => eventRow(db.events.find(e => e.id === r.event_id)))
           .sort((a, b) => a.starts_at.localeCompare(b.starts_at)),
       };
@@ -242,10 +251,14 @@
     ['GET', /^\/hubs\/(\d+)$/, (q, b, [id], u) => {
       const h = hubById(id) || fail(404, 'Hub not found.'), c = user(h.coordinator_id);
       const score = hubScores().find(s => s.id === id), manage = canManage(u, id);
-      return { hub: { ...h }, coordinator: c ? card(c) : null, coCoordinators: (h.co_ids || []).map(user).filter(Boolean).map(card), score, canManage: manage,
+      const lt = h.lead_tags || {}, mine = db.memberships.find(m => m.user_id === u.id && m.hub_id === id);
+      const hubTags = [...new Set([...Object.values(lt).flat(), ...db.memberships.filter(m => m.hub_id === id).flatMap(m => m.tags || [])])];
+      return { hub: { ...h }, coordinator: c ? { ...card(c), tags: lt[c.id] || [] } : null,
+        coCoordinators: (h.co_ids || []).map(user).filter(Boolean).map(x => ({ ...card(x), tags: lt[x.id] || [] })), score, canManage: manage,
+        myTags: lt[u.id] || mine?.tags || [], hubTags: manage ? hubTags : [],
         events: db.events.filter(e => e.hub_id === id).map(eventRow).sort((a, b) => b.starts_at.localeCompare(a.starts_at)),
         myMembership: db.memberships.find(m => m.user_id === u.id && m.hub_id === id)?.status || null,
-        members: manage ? db.memberships.filter(m => m.hub_id === id).map(m => ({ ...card(user(m.user_id)), status: m.status, created_at: m.created_at }))
+        members: manage ? db.memberships.filter(m => m.hub_id === id).map(m => ({ ...card(user(m.user_id)), status: m.status, tags: m.tags || [], created_at: m.created_at }))
           .sort((a, b) => b.status.localeCompare(a.status) || a.name.localeCompare(b.name)) : undefined,
         membersCount: score?.members_count || 0 };
     }],
@@ -309,6 +322,17 @@
       const m = db.memberships.find(x => x.user_id === t.id && x.hub_id === hubId);
       if (m) m.status = 'approved'; else db.memberships.push({ user_id: t.id, hub_id: hubId, status: 'approved', created_at: sqlNow() });
       return { ok: true };
+    }],
+    ['PUT', /^\/hubs\/(\d+)\/members\/(\d+)\/tags$/, (q, b, [hubId, uid], u) => {
+      if (!canManage(u, hubId)) fail(403, 'Not allowed.');
+      const m = db.memberships.find(x => x.hub_id === hubId && x.user_id === uid) || fail(404, 'Not a member of this hub.');
+      m.tags = cleanTags(b.tags); return { ok: true, tags: m.tags };
+    }],
+    ['PUT', /^\/hubs\/(\d+)\/leads\/(\d+)\/tags$/, (q, b, [hubId, uid], u) => {
+      const h = hubById(hubId) || fail(404, 'Hub not found.');
+      if (!canManage(u, hubId)) fail(403, 'Not allowed.');
+      if (h.coordinator_id !== uid && !(h.co_ids || []).includes(uid)) fail(400, 'Not a coordinator of this hub.');
+      h.lead_tags = { ...(h.lead_tags || {}), [uid]: cleanTags(b.tags) }; return { ok: true, tags: h.lead_tags[uid] };
     }],
     ['PUT', /^\/hubs\/(\d+)\/members\/(\d+)$/, (q, b, [hubId, uid], u) => {
       if (!canManage(u, hubId)) fail(403, 'Not allowed.');

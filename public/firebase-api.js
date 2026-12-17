@@ -181,6 +181,16 @@
     return usersCache;
   }
   const card = (u, avatarUrl = null) => u && { id: u.id || u.user_id, name: u.name, email: u.email, phone: u.phone || null, country: u.country || null, avatar_url: avatarUrl };
+  // Role tags inside a hub ("Social media", "Session mentor"…): up to 8 per person, 30 characters each.
+  function cleanTags(v) {
+    const out = [];
+    for (const x of Array.isArray(v) ? v : []) {
+      const t = String(x || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+      if (t && !out.some(o => o.toLowerCase() === t.toLowerCase())) out.push(t);
+    }
+    if (out.length > 8) fail(400, 'A person can have up to 8 roles.');
+    return out;
+  }
   const SETTINGS_ALLOWED = { lang: ['en', 'ar', 'tr'], theme: ['light', 'dark', 'system'], cb: ['off', 'rg', 'by'] };
   function cleanSettings(s) {
     if (!s || typeof s !== 'object') return null;
@@ -415,8 +425,8 @@
           email_verified: !!currentUser.emailVerified, verify_for_admin: owner && !currentUser.emailVerified,
           providers: currentUser.providerData.map(x => x.providerId) },
         memberships: mem.map(m => ({ m: m.data(), h: hubs.get(m.data().hub_id) })).filter(x => x.h)
-          .map(({ m, h }) => ({ status: m.status, id: h.id, name: h.name, country: h.country, city: h.city })),
-        coordinating: [...hubs.values()].filter(h => leads(u, h)).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city })),
+          .map(({ m, h }) => ({ status: m.status, id: h.id, name: h.name, country: h.country, city: h.city, tags: m.tags || [] })),
+        coordinating: [...hubs.values()].filter(h => leads(u, h)).map(h => ({ id: h.id, name: h.name, country: h.country, city: h.city, tags: (h.lead_tags || {})[u.id] || [] })),
         registrations: await withThumbs(myEvents),
       };
     }, true],
@@ -509,10 +519,13 @@
       ]);
       const evs = await withThumbs([...events.values()].filter(e => e.hub_id === id).map(eventRow)
         .sort((a, b) => b.starts_at.localeCompare(a.starts_at)));
-      return { hub: { ...h }, coordinator: h.coordinator ? { ...h.coordinator, avatar_url: coordProf?.avatar || null } : null,
-        coCoordinators: (h.co || []).map((c, i) => ({ ...c, avatar_url: coProfs[i]?.avatar || null })), score, canManage: manage,
+      const leadTags = h.lead_tags || {};
+      const hubTags = [...new Set([...Object.values(leadTags).flat(), ...(members || []).flatMap(m => m.tags || [])])];
+      return { hub: { ...h }, coordinator: h.coordinator ? { ...h.coordinator, avatar_url: coordProf?.avatar || null, tags: leadTags[h.coordinator.id] || [] } : null,
+        coCoordinators: (h.co || []).map((c, i) => ({ ...c, avatar_url: coProfs[i]?.avatar || null, tags: leadTags[c.id] || [] })), score, canManage: manage,
+        myTags: [...(mine?.tags || []), ...(leadTags[u.id] || [])], hubTags,
         events: evs, myMembership: mine?.status || null,
-        members: members ? members.map(m => ({ ...card(m), status: m.status, created_at: m.created_at }))
+        members: members ? members.map(m => ({ ...card(m), status: m.status, created_at: m.created_at, tags: m.tags || [] }))
           .sort((a, b) => b.status.localeCompare(a.status) || a.name.localeCompare(b.name)) : undefined,
         membersCount: h.members_count || 0 };
     }],
@@ -634,6 +647,23 @@
       else B.set(ref, { user_id: t.id, hub_id: hubId, status: 'approved', name: t.name, email: t.email, phone: t.phone || null, country: t.country || null, created_at: sqlNow() });
       B.update(d('hubs/' + hubId), { members_count: F.increment(1) });
       await B.commit();
+      return { ok: true };
+    }],
+    ['PUT', R('/hubs/:id/members/:id/tags'), async (q, b, [hubId, uid], u) => {
+      await live();
+      if (!canManage(u, hubId)) fail(403, 'Not allowed.');
+      const ref = d(`hubs/${hubId}/members/${uid}`);
+      if (!(await F.getDoc(ref)).exists()) fail(404, 'Not a member of this hub.');
+      await F.updateDoc(ref, { tags: cleanTags(b.tags) });
+      return { ok: true };
+    }],
+    // Role tags for the hub's coordinator and co-coordinators (kept on the hub, shown on the hub page).
+    ['PUT', R('/hubs/:id/leads/:id/tags'), async (q, b, [hubId, uid], u) => {
+      await live();
+      const h = hubs.get(hubId) || fail(404, 'Hub not found.');
+      if (!canManage(u, hubId)) fail(403, 'Not allowed.');
+      if (h.coordinator_id !== uid && !(h.co_ids || []).includes(uid)) fail(400, 'Not a coordinator of this hub.');
+      await F.updateDoc(d('hubs/' + hubId), { ['lead_tags.' + uid]: cleanTags(b.tags) });
       return { ok: true };
     }],
     ['PUT', R('/hubs/:id/members/:id'), async (q, b, [hubId, uid], u) => {

@@ -121,6 +121,7 @@ service cloud.firestore {
         && (d.coordinator == null || d.coordinator is map)
         && (d.get('co_ids', []) is list && d.get('co_ids', []).size() <= 10)
         && (d.get('co', []) is list && d.get('co', []).size() <= 10)
+        && (d.get('lead_tags', {}) is map && d.get('lead_tags', {}).size() <= 11)
         && d.members_count is int && d.members_count >= 0;
     }
 
@@ -131,7 +132,7 @@ service cloud.firestore {
       allow update: if (isAdmin() && validHub(request.resource.data))
         // coordinators edit their hub's details and member count, but not its name, country or team
         || (active() && leads(resource.data)
-          && changedOnly(['city', 'description', 'instagram', 'members_count', 'updated_at'])
+          && changedOnly(['city', 'description', 'instagram', 'members_count', 'lead_tags', 'updated_at'])
           && validHub(request.resource.data))
         // the main coordinator keeps their own contact card up to date
         || (active() && resource.data.coordinator_id == me()
@@ -154,7 +155,10 @@ service cloud.firestore {
             // a manager adds someone who already has an account
             || (manages(h) && request.resource.data.status == 'approved' && exists(userPath(m)))
           );
-        allow update: if manages(h) && changedOnly(['status']) && request.resource.data.status == 'approved';
+        // managers approve requests and give members role tags (e.g. "Social media")
+        allow update: if manages(h) && (
+          (changedOnly(['status']) && request.resource.data.status == 'approved')
+          || (changedOnly(['tags']) && request.resource.data.tags is list && request.resource.data.tags.size() <= 8));
         allow delete: if (signedIn() && me() == m) || manages(h);
       }
     }

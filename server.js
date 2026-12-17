@@ -121,6 +121,18 @@ const canManageHub = (user, hubId) => {
   if (!h) return false;
   return h.coordinator_id === user.id || !!one('SELECT 1 AS x FROM hub_co WHERE hub_id=? AND user_id=?', hubId, user.id);
 };
+// Role tags (e.g. "Social media"): stored as JSON arrays; up to 8 per person per hub.
+const parseTags = v => { try { const x = JSON.parse(v || '[]'); return Array.isArray(x) ? x : []; } catch { return []; } };
+const parseMap = v => { try { const x = JSON.parse(v || '{}'); return x && typeof x === 'object' && !Array.isArray(x) ? x : {}; } catch { return {}; } };
+function cleanTags(list) {
+  const out = [];
+  for (const x of Array.isArray(list) ? list : []) {
+    const v = String(x || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+    if (v && !out.some(y => y.toLowerCase() === v.toLowerCase())) out.push(v);
+  }
+  if (out.length > 8) fail(400, 'A person can have up to 8 roles.');
+  return out;
+}
 const LEADS_SQL = '(h.coordinator_id=? OR EXISTS (SELECT 1 FROM hub_co c WHERE c.hub_id=h.id AND c.user_id=?))';
 const coCoordinators = hubId => all(`SELECT u.id,u.name,u.email,u.phone, ${AVATAR_URL} AS avatar_url FROM hub_co c
   JOIN users u ON u.id=c.user_id WHERE c.hub_id=? ORDER BY u.name`, hubId);
@@ -202,8 +214,10 @@ app.get('/api/me', (req, res) => {
   u.settings = u.settings ? JSON.parse(u.settings) : null;
   res.json({
     user: u,
-    memberships: all(`SELECT m.status, h.id, h.name, h.country, h.city FROM memberships m JOIN hubs h ON h.id=m.hub_id WHERE m.user_id=? ORDER BY h.name`, u.id),
-    coordinating: all(`SELECT h.id,h.name,h.country,h.city FROM hubs h WHERE ${LEADS_SQL} ORDER BY h.name`, u.id, u.id),
+    memberships: all(`SELECT m.status, m.tags, h.id, h.name, h.country, h.city FROM memberships m JOIN hubs h ON h.id=m.hub_id WHERE m.user_id=? ORDER BY h.name`, u.id)
+      .map(m => ({ ...m, tags: parseTags(m.tags) })),
+    coordinating: all(`SELECT h.id,h.name,h.country,h.city,h.lead_tags FROM hubs h WHERE ${LEADS_SQL} ORDER BY h.name`, u.id, u.id)
+      .map(({ lead_tags, ...h }) => ({ ...h, tags: parseMap(lead_tags)[u.id] || [] })),
     registrations: all(`${EVENT_SELECT} JOIN registrations r ON r.event_id=e.id WHERE r.user_id=? ORDER BY e.starts_at`, u.id),
   });
 });
@@ -284,8 +298,9 @@ app.get('/api/hubs', (req, res) => {
 
 app.get('/api/hubs/:id', (req, res) => {
   const id = Number(req.params.id);
-  const hub = one('SELECT id,name,country,city,description,instagram,coordinator_id,created_at FROM hubs WHERE id=?', id);
+  const hub = one('SELECT id,name,country,city,description,instagram,coordinator_id,lead_tags,created_at FROM hubs WHERE id=?', id);
   if (!hub) fail(404, 'Hub not found.');
+  const leadTags = parseMap(hub.lead_tags); delete hub.lead_tags;
   const coordinator = hub.coordinator_id
     ? one(`SELECT u.id,u.name,u.email,u.phone, ${AVATAR_URL} AS avatar_url FROM users u WHERE u.id=?`, hub.coordinator_id) : null;
   const score = hubScores().find(s => s.id === id);
@@ -293,10 +308,14 @@ app.get('/api/hubs/:id', (req, res) => {
   const myMembership = one('SELECT status FROM memberships WHERE user_id=? AND hub_id=?', req.user.id, id)?.status || null;
   // Member lists are private: only admins and this hub's coordinator can see them.
   const members = canManage
-    ? all(`SELECT u.id,u.name,u.email,u.phone,u.country,m.status,m.created_at, ${AVATAR_URL} AS avatar_url FROM memberships m
-        JOIN users u ON u.id=m.user_id WHERE m.hub_id=? ORDER BY m.status DESC, u.name`, id)
+    ? all(`SELECT u.id,u.name,u.email,u.phone,u.country,m.status,m.tags,m.created_at, ${AVATAR_URL} AS avatar_url FROM memberships m
+        JOIN users u ON u.id=m.user_id WHERE m.hub_id=? ORDER BY m.status DESC, u.name`, id).map(m => ({ ...m, tags: parseTags(m.tags) }))
     : undefined;
-  res.json({ hub, coordinator, coCoordinators: coCoordinators(id), score, canManage, myMembership, members, membersCount: score?.members_count || 0,
+  if (coordinator) coordinator.tags = leadTags[coordinator.id] || [];
+  const co = coCoordinators(id).map(c => ({ ...c, tags: leadTags[c.id] || [] }));
+  const myTags = leadTags[req.user.id] || parseTags(one('SELECT tags FROM memberships WHERE user_id=? AND hub_id=?', req.user.id, id)?.tags);
+  const hubTags = canManage ? [...new Set([...Object.values(leadTags).flat(), ...members.flatMap(m => m.tags)])] : [];
+  res.json({ hub, coordinator, coCoordinators: co, myTags, hubTags, score, canManage, myMembership, members, membersCount: score?.members_count || 0,
     events: all(`${EVENT_SELECT} WHERE e.hub_id=? ORDER BY e.starts_at DESC`, id) });
 });
 
@@ -403,6 +422,23 @@ app.post('/api/hubs/:id/members', (req, res) => {
   run(`INSERT INTO memberships (user_id,hub_id,status) VALUES (?,?,'approved')
        ON CONFLICT(user_id,hub_id) DO UPDATE SET status='approved'`, u.id, hubId);
   res.json({ ok: true });
+});
+app.put('/api/hubs/:id/members/:uid/tags', (req, res) => {
+  const hubId = Number(req.params.id), uid = Number(req.params.uid);
+  if (!canManageHub(req.user, hubId)) fail(403, 'Not allowed.');
+  if (!one('SELECT 1 AS x FROM memberships WHERE hub_id=? AND user_id=?', hubId, uid)) fail(404, 'Not a member of this hub.');
+  const tags = cleanTags(req.body.tags);
+  run('UPDATE memberships SET tags=? WHERE hub_id=? AND user_id=?', JSON.stringify(tags), hubId, uid);
+  res.json({ ok: true, tags });
+});
+app.put('/api/hubs/:id/leads/:uid/tags', (req, res) => {
+  const hubId = Number(req.params.id), uid = Number(req.params.uid);
+  if (!canManageHub(req.user, hubId)) fail(403, 'Not allowed.');
+  const h = one('SELECT coordinator_id, lead_tags FROM hubs WHERE id=?', hubId) || fail(404, 'Hub not found.');
+  if (h.coordinator_id !== uid && !one('SELECT 1 AS x FROM hub_co WHERE hub_id=? AND user_id=?', hubId, uid)) fail(400, 'Not a coordinator of this hub.');
+  const map = parseMap(h.lead_tags); map[uid] = cleanTags(req.body.tags);
+  run('UPDATE hubs SET lead_tags=? WHERE id=?', JSON.stringify(map), hubId);
+  res.json({ ok: true, tags: map[uid] });
 });
 app.put('/api/hubs/:id/members/:uid', (req, res) => {
   const hubId = Number(req.params.id);
