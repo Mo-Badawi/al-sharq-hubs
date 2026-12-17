@@ -184,6 +184,7 @@ app.post('/api/auth/signup', (req, res) => {
   const password = String(req.body.password || '');
   if (!name || !email || !/^\S+@\S+\.\S+$/.test(email)) fail(400, 'Name and a valid email are required.');
   if (password.length < 8) fail(400, 'Password must be at least 8 characters.');
+  if (!str(req.body.country, 80)) fail(400, 'Please choose your country.');
   if (one('SELECT id FROM users WHERE email=?', email)) fail(409, 'An account with this email already exists.');
   const r = run('INSERT INTO users (name,email,phone,country,password_hash,settings) VALUES (?,?,?,?,?,?)',
     name, email, str(req.body.phone, 40), str(req.body.country, 80), hashPassword(password), cleanSettings(req.body.settings));
@@ -226,6 +227,7 @@ app.put('/api/me', requireAuth, (req, res) => {
   const b = req.body, cur = one('SELECT * FROM users WHERE id=?', req.user.id);
   const name = b.name !== undefined ? str(b.name, 100) : cur.name;
   if (!name) fail(400, 'Name is required.');
+  if (b.country !== undefined && !str(b.country, 80)) fail(400, 'Please choose your country.');
   const avatar = b.avatar === undefined ? cur.avatar : imageData(b.avatar, MAX_AVATAR_BYTES);
   const settings = b.settings !== undefined ? cleanSettings(b.settings) : cur.settings;
   const pick = k => (b[k] !== undefined ? str(b[k], k === 'bio' ? 600 : 80) : cur[k]);

@@ -335,6 +335,7 @@
       const name = str(b.name, 100), email = str(b.email, 200)?.toLowerCase(), password = String(b.password || '');
       if (!name || !email || !/^\S+@\S+\.\S+$/.test(email)) fail(400, 'Name and a valid email are required.');
       if (password.length < 8) fail(400, 'Password must be at least 8 characters.');
+      if (!str(b.country, 80)) fail(400, 'Please choose your country.');
       const cred = await F.createUserWithEmailAndPassword(auth, email, password);
       currentUser = cred.user;
       const country = str(b.country, 80);
@@ -433,6 +434,7 @@
     ['PUT', R('/me'), async (q, b, p, u) => {
       const upd = {}, prof = await profile(u.id) || {};
       if (b.name !== undefined) { const n = str(b.name, 100); if (!n) fail(400, 'Name is required.'); upd.name = n; }
+      if (b.country !== undefined && !str(b.country, 80)) fail(400, 'Please choose your country.');
       for (const k of ['phone', 'country', 'city']) if (b[k] !== undefined) upd[k] = str(b[k], k === 'phone' ? 40 : 80);
       if (b.bio !== undefined) upd.bio = str(b.bio, 600);
       if (b.settings !== undefined) upd.settings = cleanSettings(b.settings);

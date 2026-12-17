@@ -249,6 +249,7 @@ const avatar = (u, size = '') => u?.avatar_url
 const roleBadge = role => role && role !== 'user' ? `<span class="role-badge r-${role}">${role === 'coordinator' ? ic('star') : ic('shield')}${esc(ROLE_LABEL(role))}</span>` : '';
 const empty = (msg, icon = 'sparkle', action = '') => `<div class="empty">${ic(icon)}<p>${msg}</p>${action}</div>`;
 // Role tags people hold inside a hub. Presets are translated; custom roles show as typed.
+const MEMBER_FILTER = {};
 const ROLE_PRESETS = ['Social media', 'Session mentor', 'Video editor', 'Graphic designer', 'Photographer', 'Content writer',
   'Event organizer', 'Logistics', 'Public relations', 'Treasurer'];
 const roleTags = (tags, cls = '') => (tags && tags.length
@@ -332,9 +333,9 @@ function eventCard(e, { showHub = true } = {}) {
 // =====================================================================
 function renderShell() {
   const r = currentRoute().name;
-  const signedIn = !!ME.user;
+  const signedIn = !!ME.user && !!ME.user.country; // an account with no country only sees the welcome step
   const links = signedIn ? [['', 'Hubs', 'grid'], ['events', 'Events', 'calendar'], ['leaderboard', 'Leaderboard', 'trophy']] : [];
-  if (isAdmin()) links.push(['admin', 'Admin', 'shield']);
+  if (signedIn && isAdmin()) links.push(['admin', 'Admin', 'shield']);
   const active = h => (r === h || (h === '' && r === 'hub') || (h === 'events' && r === 'event')) ? 'active' : '';
   $('#header').innerHTML = `<div class="topbar-inner">
     <a href="#/" class="brand" aria-label="${esc(t('Al Sharq Hubs home'))}">
@@ -342,7 +343,7 @@ function renderShell() {
     <nav class="nav" aria-label="${esc(t('Main'))}">${links.map(([h, l, i]) => `<a href="#/${h}" class="${active(h)}">${ic(i)}<span>${esc(t(l))}</span></a>`).join('')}</nav>
     <div class="top-actions">
       <a href="#/settings" class="icon-btn light ${r === 'settings' ? 'active' : ''}" aria-label="${esc(t('Settings'))}" title="${esc(t('Settings'))}">${ic('settings')}</a>
-      ${signedIn ? `<div class="menu-wrap"><button class="avatar-btn" id="userMenuBtn" aria-haspopup="true" aria-expanded="false" aria-label="${esc(t('Account menu'))}">${avatar(ME.user, 'sm')}</button>
+      ${ME.user ? `<div class="menu-wrap"><button class="avatar-btn" id="userMenuBtn" aria-haspopup="true" aria-expanded="false" aria-label="${esc(t('Account menu'))}">${avatar(ME.user, 'sm')}</button>
         <div class="dropdown" id="userMenu" hidden>
           <div class="dd-head">${avatar(ME.user)}<div><b>${esc(ME.user.name)}</b><div class="small muted">${esc(ME.user.email)}</div>${roleBadge(ME.user.role)}</div></div>
           <a href="#/profile">${ic('user')}${esc(t('My profile'))}</a>
@@ -361,10 +362,7 @@ function renderShell() {
     btn.onclick = e => { e.stopPropagation(); const open = menu.hidden; menu.hidden = !open; btn.setAttribute('aria-expanded', open); Sound.play(open ? 'open' : 'close'); };
     menu.onclick = e => { if (e.target.closest('a,button')) menu.hidden = true; };
   }
-  $('#logoutBtn')?.addEventListener('click', async () => {
-    await api('/auth/logout', { method: 'POST' });
-    ME = { user: null }; renderShell(); location.hash = '#/login'; toast(t('You have signed out.'), 'info');
-  });
+  $('#logoutBtn')?.addEventListener('click', signOut);
   renderDemoBar();
 }
 document.addEventListener('click', () => { const m = $('#userMenu'); if (m && !m.hidden) { m.hidden = true; $('#userMenuBtn')?.setAttribute('aria-expanded', 'false'); } });
@@ -475,6 +473,47 @@ routes.login = (_, query) => {
     });
   });
 };
+async function signOut() {
+  await api('/auth/logout', { method: 'POST' });
+  ME = { user: null }; renderShell(); location.hash = '#/login'; toast(t('You have signed out.'), 'info');
+}
+// Country is required: flag the picker, explain, and open it.
+function needCountry(form, errSel = '#authErr') {
+  const combo = $('.combo', form);
+  combo.classList.add('invalid');
+  $(errSel).textContent = t('Please choose your country.'); Sound.play('error');
+  $('input[type=hidden]', combo).addEventListener('change', () => { combo.classList.remove('invalid'); $(errSel).textContent = ''; }, { once: true });
+  comboOpen(combo);
+}
+// One-time step for accounts that have no country yet (for example a first Google sign-in).
+routes.welcome = async (_, query) => {
+  const next = query.get('next') || '#/';
+  if (!ME.user) { location.replace('#/login'); return; }
+  if (ME.user.country) { location.replace(next); return; }
+  app.innerHTML = authLayout(`
+    <h2>${esc(t('Welcome, {name}!', { name: (ME.user.name || '').split(' ')[0] }))}</h2>
+    <p class="muted">${esc(t('One last step: tell us which country you are from.'))}</p>
+    <form class="form" id="wf" novalidate>
+      <label>${esc(t('Country'))}${countrySelect('country', '', { allowEmpty: false })}</label>
+      <label><span>${esc(t('Phone'))} <span class="opt">${esc(t('optional'))}</span></span><input name="phone" type="tel" autocomplete="tel" value="${esc(ME.user.phone || '')}" /></label>
+      <div class="error" id="authErr" role="alert"></div>
+      <button class="btn block">${esc(t('Continue'))}</button>
+    </form>
+    <p class="small muted center"><a href="#" id="wfOut">${esc(t('Sign out'))}</a></p>`);
+  bindLangSwitch();
+  $('#wfOut').onclick = ev => { ev.preventDefault(); signOut(); };
+  $('#wf').onsubmit = e => {
+    e.preventDefault();
+    const f = formData(e.target);
+    if (!f.country) { needCountry(e.target); return; }
+    withBusy(e.submitter, async () => {
+      try {
+        await api('/me', { method: 'PUT', body: { country: f.country, ...(f.phone ? { phone: f.phone } : {}) } });
+        await loadMe(); toast(t('Profile saved')); location.replace(next);
+      } catch (err) { $('#authErr').textContent = err.message; Sound.play('error'); }
+    });
+  };
+};
 routes.signup = (_, query) => {
   const next = query.get('next') || '#/';
   app.innerHTML = authLayout(`
@@ -486,7 +525,7 @@ routes.signup = (_, query) => {
       <label>${esc(t('Full name'))}<input name="name" required autocomplete="name" /></label>
       <label>${esc(t('Email'))}<input name="email" type="email" required autocomplete="email" /></label>
       <div class="two">
-        <label>${esc(t('Country'))}${countrySelect('country', '')}</label>
+        <label>${esc(t('Country'))}${countrySelect('country', '', { allowEmpty: false })}</label>
         <label><span>${esc(t('Phone'))} <span class="opt">${esc(t('optional'))}</span></span><input name="phone" type="tel" autocomplete="tel" /></label>
       </div>
       <label>${esc(t('Password'))}<input name="password" type="password" required minlength="8" autocomplete="new-password" />
@@ -499,6 +538,7 @@ routes.signup = (_, query) => {
   $('#authForm').onsubmit = e => {
     e.preventDefault();
     const f = formData(e.target);
+    if (!f.country) { needCountry(e.target); return; }
     withBusy(e.submitter, async () => {
       try {
         await api('/auth/signup', { method: 'POST', body: { ...f, settings: SETTINGS } });
@@ -599,7 +639,7 @@ routes[''] = async (_, query) => {
         <h1>${esc(t('All Al Sharq Youth hubs. One place.'))}</h1>
         <form class="searchbar" id="search" role="search">${ic('search')}
           <input name="q" value="${esc(q)}" placeholder="${esc(t('Search a hub, city or country…'))}" aria-label="${esc(t('Search'))}" />
-          <button class="btn">${esc(t('Search'))}</button></form>
+          <button class="btn" aria-label="${esc(t('Search'))}">${ic('search', 'only-sm')}<span class="hide-xs">${esc(t('Search'))}</span></button></form>
       </div>
       <div class="stats">
         <div class="stat"><b>${stats.hubs}</b><span>${esc(t('Hubs'))}</span></div>
@@ -700,18 +740,67 @@ routes.hub = async id => {
   const body = $('#tabBody');
   const memberRows = (list, isPending) => list.length ? `<div class="list">${list.map(m => `<div class="card person-row">
       ${avatar(m)}<div class="grow"><b>${esc(m.name)}</b><div class="small muted">${esc(m.email)}${m.phone ? ' · ' + esc(m.phone) : ''}</div>${roleTags(m.tags)}</div>
-      <span class="small muted hide-sm">${esc(fmtShort(m.created_at))}</span>
-      ${isPending ? '' : `<button class="btn sm outline" data-tags="${m.id}">${ic('tag')}<span class="hide-sm">${esc(t('Roles'))}</span></button>`}
+      <div class="row-actions"><span class="small muted hide-sm">${esc(fmtShort(m.created_at))}</span>
+      ${isPending ? '' : `<button class="btn sm outline" data-tags="${m.id}">${ic('tag')}${esc(t('Roles'))}</button>`}
       ${isPending ? `<button class="btn sm" data-approve="${m.id}">${ic('check')}${esc(t('Approve'))}</button>` : ''}
-      <button class="btn sm danger" data-remove="${m.id}" data-name="${esc(m.name)}">${esc(isPending ? t('Decline') : t('Remove'))}</button></div>`).join('')}</div>`
+      <button class="btn sm danger" data-remove="${m.id}" data-name="${esc(m.name)}">${esc(isPending ? t('Decline') : t('Remove'))}</button></div></div>`).join('')}</div>`
     : empty(esc(isPending ? t('No pending requests.') : t('No members yet.')), 'users');
   const show = tab => {
     $$('#tabs button').forEach(b => { b.classList.toggle('active', b.dataset.t === tab); b.setAttribute('aria-selected', b.dataset.t === tab); });
     body.classList.remove('fade-in'); void body.offsetWidth; body.classList.add('fade-in');
     body.innerHTML = tab === 'upcoming' ? `<div class="grid events">${upcoming.map(e => eventCard(e, { showHub: false })).join('') || empty(esc(t('No upcoming events — check back soon.')), 'calendar')}</div>`
       : tab === 'past' ? `<div class="grid events">${past.map(e => eventCard(e, { showHub: false })).join('') || empty(esc(t('No past events yet.')), 'calendar')}</div>`
-      : tab === 'members' ? `<p class="notice">${ic('lock')}${esc(t('Private: only this hub’s coordinator and admins can see the member list.'))}</p>${memberRows(approved, false)}`
+      : tab === 'members' ? `<p class="notice">${ic('lock')}${esc(t('Private: only this hub’s coordinator and admins can see the member list.'))}</p>
+        ${approved.length ? memberFilterBar() : ''}<div id="memList"></div>`
       : memberRows(pending, true);
+    if (tab === 'members') bindMemberFilter(tab);
+    bindMemberActions(tab);
+  };
+  // Members tab: filter by role (or "no role") and search by name or email. The filter is kept per hub while you browse.
+  const mf = MEMBER_FILTER[hub.id] ||= { role: '', q: '' };
+  const leads = [coordinator, ...coCoordinators].filter(Boolean);
+  const roleCounts = () => {
+    const c = new Map();
+    for (const p of [...approved, ...leads]) for (const x of p.tags || []) c.set(x, (c.get(x) || 0) + 1);
+    return [...c].sort((a, b) => b[1] - a[1] || t(a[0]).localeCompare(t(b[0]), LOCALE()));
+  };
+  const memberFilterBar = () => {
+    const roles = roleCounts(), none = approved.filter(m => !(m.tags || []).length).length;
+    if (mf.role && mf.role !== '-' && !roles.some(([x]) => x === mf.role)) mf.role = '';
+    const chip = (v, label, n, icon) => `<button type="button" class="chip ${mf.role === v ? 'active' : ''}" data-rf="${esc(v)}" aria-pressed="${mf.role === v}">
+      ${icon ? ic(icon) : ''}${esc(label)}<span class="chip-count">${n}</span></button>`;
+    return `<div class="member-tools">
+      <div class="search-input">${ic('search')}<input class="input" type="search" id="memQ" value="${esc(mf.q)}" placeholder="${esc(t('Search members…'))}" aria-label="${esc(t('Search members…'))}" autocomplete="off" /></div>
+      ${roles.length ? `<div class="chips" role="group" aria-label="${esc(t('Filter by role'))}">
+        ${chip('', t('All roles'), approved.length, 'users')}${roles.map(([x, n]) => chip(x, t(x), n, 'tag')).join('')}${none ? chip('-', t('No role'), none) : ''}</div>` : ''}
+    </div>`;
+  };
+  const drawMembers = tab => {
+    const f = fold(mf.q.trim());
+    const hit = p => !f || fold(p.name).includes(f) || fold(p.email).includes(f);
+    const byRole = p => !mf.role || (mf.role === '-' ? !(p.tags || []).length : (p.tags || []).includes(mf.role));
+    const list = approved.filter(p => hit(p) && byRole(p));
+    // when a role is picked, also show coordinators who hold it (they are not always members)
+    const ids = new Set(approved.map(m => String(m.id)));
+    const leadHits = mf.role && mf.role !== '-' ? leads.filter(p => !ids.has(String(p.id)) && hit(p) && byRole(p)) : [];
+    const box = $('#memList');
+    box.innerHTML = (leadHits.length ? `<div class="list lead-hits">${leadHits.map(p => `<div class="card person-row">${avatar(p)}
+        <div class="grow"><b>${esc(p.name)}</b> <span class="role-badge r-coordinator">${ic('star')}${esc(t('Coordinator'))}</span>
+        <div class="small muted">${esc(p.email)}</div>${roleTags(p.tags)}</div></div>`).join('')}</div>` : '')
+      + (list.length || leadHits.length ? (list.length ? memberRows(list, false) : '')
+        : approved.length ? empty(esc(t('No members match this filter.')), 'search') : memberRows([], false));
+    bindMemberActions(tab);
+  };
+  const bindMemberFilter = tab => {
+    drawMembers(tab);
+    $$('[data-rf]', body).forEach(b => b.onclick = () => {
+      mf.role = mf.role === b.dataset.rf ? '' : b.dataset.rf; Sound.play('tap');
+      $$('[data-rf]', body).forEach(x => { const on = x.dataset.rf === mf.role; x.classList.toggle('active', on); x.setAttribute('aria-pressed', on); });
+      drawMembers(tab);
+    });
+    $('#memQ')?.addEventListener('input', ev => { mf.q = ev.target.value; drawMembers(tab); });
+  };
+  const bindMemberActions = tab => {
     body.querySelectorAll('[data-tags]').forEach(b => b.onclick = () => {
       const m = approved.find(x => String(x.id) === b.dataset.tags);
       tagEditor(m.name, m.tags, hubTags, async tags => { await api(`/hubs/${hub.id}/members/${m.id}/tags`, { method: 'PUT', body: { tags } }); router({ quiet: true, tab }); });
@@ -879,9 +968,9 @@ routes.leaderboard = async () => {
   app.innerHTML = `<div class="page-head"><div class="inner"><h1>${esc(t('Most active hubs'))}</h1>
     <p>${esc(t('Each event a hub has held earns {a} points, plus {b} point for every person who attended.', { a: rules.perEvent, b: rules.perAttendee }))}</p></div></div>
     <div class="podium">${pod(b, 2, 'p2')}${pod(a, 1, 'p1')}${pod(c, 3, 'p3')}</div>
-    <div class="table-wrap"><table><thead><tr><th>#</th><th>${esc(t('Hub'))}</th><th>${esc(t('Events held'))}</th><th class="hide-sm">${esc(t('Attendees'))}</th><th class="w-40">${esc(t('Score'))}</th></tr></thead><tbody>
+    <div class="table-wrap"><table><thead><tr><th>#</th><th>${esc(t('Hub'))}</th><th class="hide-sm">${esc(t('Events held'))}</th><th class="hide-sm">${esc(t('Attendees'))}</th><th class="w-40">${esc(t('Score'))}</th></tr></thead><tbody>
     ${hubs.map(h => `<tr><td><b>${h.rank}</b></td><td><a class="hub-link" href="#/hub/${h.id}">${flag(h.country)}<span><b>${esc(h.name)}</b><small class="muted">${esc(countryName(h.country))}</small></span></a></td>
-      <td>${h.past_events}</td><td class="hide-sm">${h.attendees}</td>
+      <td class="hide-sm">${h.past_events}</td><td class="hide-sm">${h.attendees}</td>
       <td><div class="score-cell"><div class="bar"><i style="width:${(h.score / max) * 100}%"></i></div><b>${h.score}</b></div></td></tr>`).join('')}
     </tbody></table></div>`;
 };
@@ -891,6 +980,9 @@ routes.profile = async () => {
   await loadMe();
   const { user: u, memberships, coordinating, registrations } = ME;
   const upcoming = registrations.filter(e => !isPast(e.starts_at)), past = registrations.filter(e => isPast(e.starts_at));
+  // hubs I lead come first, then the ones I belong to
+  const leadIds = new Set(coordinating.map(h => String(h.id)));
+  const myHubs = [...coordinating.map(h => ({ ...h, lead: true })), ...memberships.filter(h => !leadIds.has(String(h.id)))];
   app.innerHTML = `
   <div class="page-head profile-head"><div class="inner">
     <div class="hub-head">
@@ -905,7 +997,7 @@ routes.profile = async () => {
     <div>
       <div class="tabs" id="ptabs">
         <button data-t="events" class="active">${esc(t('My events'))} <span class="tab-count">${upcoming.length}</span></button>
-        <button data-t="hubs">${esc(t('My hubs'))} <span class="tab-count">${memberships.length}</span></button>
+        <button data-t="hubs">${esc(t('My hubs'))} <span class="tab-count">${myHubs.length}</span></button>
         <button data-t="edit">${esc(t('Edit profile'))}</button>
         <button data-t="security">${esc(t('Security'))}</button>
       </div>
@@ -925,14 +1017,14 @@ routes.profile = async () => {
     if (tab === 'events') body.innerHTML = `<h3 class="sub">${esc(t('Upcoming'))}</h3><div class="grid events">${upcoming.map(e => eventCard(e)).join('') ||
         empty(esc(t('You haven’t registered for anything yet.')), 'calendar', `<a class="btn sm" href="#/events">${esc(t('Browse events'))}</a>`)}</div>
       ${past.length ? `<h3 class="sub">${esc(t('Past'))}</h3><div class="grid events">${past.map(e => eventCard(e)).join('')}</div>` : ''}`;
-    if (tab === 'hubs') body.innerHTML = `<div class="grid">${memberships.map(h => `<a class="card hub-card" href="#/hub/${h.id}"><div class="hub-card-top">
+    if (tab === 'hubs') body.innerHTML = `<div class="grid">${myHubs.map(h => `<a class="card hub-card" href="#/hub/${h.id}"><div class="hub-card-top">
         <div class="hub-flag">${flag(h.country)}</div><div class="grow"><h3>${esc(h.name)}</h3><div class="muted small">${place(h.city, h.country)}</div></div></div>
-        <div class="meta">${h.status === 'approved' ? pill(t('Member'), 'ok', 'check') : pill(t('Pending approval'), 'grey', 'clock')}${roleTags(h.tags)}</div></a>`).join('') ||
+        <div class="meta">${h.lead ? pill(t('Coordinator'), 'gold', 'star') : h.status === 'approved' ? pill(t('Member'), 'ok', 'check') : pill(t('Pending approval'), 'grey', 'clock')}${roleTags(h.tags)}</div></a>`).join('') ||
         empty(esc(t('You’re not a member of a hub yet.')), 'users', `<a class="btn sm" href="#/">${esc(t('Explore hubs'))}</a>`)}</div>`;
     if (tab === 'edit') {
       body.innerHTML = `<form class="card form" id="pf">
         <label>${esc(t('Full name'))}<input name="name" required value="${esc(u.name)}" /></label>
-        <div class="two"><label>${esc(t('Country'))}${countrySelect('country', u.country || '')}</label>
+        <div class="two"><label>${esc(t('Country'))}${countrySelect('country', u.country || '', { allowEmpty: false })}</label>
           <label>${esc(t('City'))}<input name="city" value="${esc(u.city || '')}" /></label></div>
         <label>${esc(t('Phone'))}<input name="phone" type="tel" value="${esc(u.phone || '')}" /></label>
         <label>${esc(t('Bio'))}<textarea name="bio" rows="4" maxlength="600" placeholder="${esc(t('Tell people a little about yourself'))}">${esc(u.bio || '')}</textarea></label>
@@ -1098,7 +1190,7 @@ routes.admin = async (_, query) => {
         `<a href="#/admin?tab=accounts${v ? '&role=' + v : ''}" class="${roleFilter === v ? 'active' : ''}">${esc(t(l))}</a>`).join('')}</div>
       <span class="muted small" id="ucount"></span></div>
       <p class="notice">${ic('info')}${esc(t('Admins can create hubs, add members and manage events. Only super admins can manage accounts and roles.'))}</p>
-      <div class="table-wrap"><table><thead><tr><th>${esc(t('Person'))}</th><th class="hide-sm">${esc(t('Country'))}</th><th class="hide-sm">${esc(t('Hubs'))}</th><th>${esc(t('Role'))}</th><th></th></tr></thead><tbody id="ubody"></tbody></table></div>`;
+      <div class="table-wrap"><table class="stack-table"><thead><tr><th>${esc(t('Person'))}</th><th class="hide-sm">${esc(t('Country'))}</th><th class="hide-sm">${esc(t('Hubs'))}</th><th>${esc(t('Role'))}</th><th></th></tr></thead><tbody id="ubody"></tbody></table></div>`;
     const draw = () => {
       const q = $('#uq').value.toLowerCase();
       const list = users.filter(u => (!roleFilter || u.role === roleFilter) && (!q || [u.name, u.email, u.country, countryName(u.country)].join(' ').toLowerCase().includes(q)));
@@ -1303,6 +1395,9 @@ async function router(opts = {}) {
     location.replace('#/login' + (name ? '?next=' + encodeURIComponent(location.hash) : '')); return;
   }
   if (ME.user && (name === 'login' || name === 'signup')) { location.replace(query.get('next') || '#/'); return; }
+  if (ME.user && !ME.user.country && name !== 'welcome' && name !== 'settings') {
+    location.replace('#/welcome' + (name ? '?next=' + encodeURIComponent(location.hash) : '')); return;
+  }
   const isNewPage = key !== router.last;
   router.last = key;
   router.tab = opts.tab || null;
@@ -1314,7 +1409,7 @@ async function router(opts = {}) {
   app.classList.toggle('animate', isNewPage && !opts.quiet);
   if (isNewPage && !opts.quiet) { animateIn(app); if (!opts.keepScroll) window.scrollTo(0, 0); $('#app').focus({ preventScroll: true }); }
   document.title = (name && name !== '' ? t({ hub: 'Hub', event: 'Event', events: 'Events', leaderboard: 'Leaderboard', profile: 'My profile',
-    settings: 'Settings', admin: 'Admin', login: 'Sign in', signup: 'Create account' }[name] || 'Hubs') + ' · ' : '') + 'Al Sharq Hubs';
+    settings: 'Settings', admin: 'Admin', login: 'Sign in', signup: 'Create account', welcome: 'Welcome' }[name] || 'Hubs') + ' · ' : '') + 'Al Sharq Hubs';
 }
 window.addEventListener('hashchange', () => { Sound.play('nav'); router(); });
 async function loadMe(applyServerSettings = false) {

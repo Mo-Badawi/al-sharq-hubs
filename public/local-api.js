@@ -185,6 +185,7 @@
       const name = str(b.name, 100), email = str(b.email, 200)?.toLowerCase(), password = String(b.password || '');
       if (!name || !email || !/^\S+@\S+\.\S+$/.test(email)) fail(400, 'Name and a valid email are required.');
       if (password.length < 8) fail(400, 'Password must be at least 8 characters.');
+      if (!str(b.country, 80)) fail(400, 'Please choose your country.');
       if (db.users.some(u => u.email === email)) fail(409, 'An account with this email already exists.');
       const id = nextId('users');
       db.users.push({ id, name, email, phone: str(b.phone, 40), country: str(b.country, 80), city: null, bio: null, avatar: null,
@@ -210,6 +211,7 @@
     }, true],
     ['PUT', /^\/me$/, (q, b, p, u) => {
       if (b.name !== undefined) { const n = str(b.name, 100); if (!n) fail(400, 'Name is required.'); u.name = n; }
+      if (b.country !== undefined && !str(b.country, 80)) fail(400, 'Please choose your country.');
       for (const k of ['phone', 'country', 'city']) if (b[k] !== undefined) u[k] = str(b[k], 80);
       if (b.bio !== undefined) u.bio = str(b.bio, 600);
       if (b.avatar !== undefined) u.avatar = imageData(b.avatar, 300 * 1024);
