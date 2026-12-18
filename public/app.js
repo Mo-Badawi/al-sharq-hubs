@@ -117,6 +117,7 @@ const ICONS = {
   qr: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>',
   scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   rocket: '<path d="M5 15c-1.5 1.5-2 4.5-2 6 1.5 0 4.5-.5 6-2"/><path d="M9 15 6 12c1.5-4.5 5.5-9 13-9 0 7.5-4.5 11.5-9 13z"/><circle cx="14.5" cy="9.5" r="1.5"/>',
   star: '<path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/>',
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
@@ -152,18 +153,7 @@ function countryName(c, lang = SETTINGS.lang) {
 }
 // Hub names are stored in English ("Palestine Hub"). In Arabic a hub is a ديوان,
 // so "Palestine Hub" reads as "ديوان فلسطين" and "Cairo Hub" as "ديوان القاهرة".
-const AR_CITIES = { doha: 'الدوحة', istanbul: 'إسطنبول', ankara: 'أنقرة', izmir: 'إزمير', bursa: 'بورصة', gaziantep: 'غازي عنتاب',
-  amman: 'عمّان', 'kuala lumpur': 'كوالالمبور', london: 'لندن', manchester: 'مانشستر', paris: 'باريس', berlin: 'برلين', cairo: 'القاهرة',
-  alexandria: 'الإسكندرية', gaza: 'غزة', jerusalem: 'القدس', ramallah: 'رام الله', nablus: 'نابلس', hebron: 'الخليل', tunis: 'تونس',
-  tripoli: 'طرابلس', rome: 'روما', beirut: 'بيروت', damascus: 'دمشق', aleppo: 'حلب', baghdad: 'بغداد', riyadh: 'الرياض',
-  jeddah: 'جدة', mecca: 'مكة', medina: 'المدينة', dubai: 'دبي', 'abu dhabi': 'أبوظبي', kuwait: 'الكويت', muscat: 'مسقط',
-  manama: 'المنامة', sanaa: 'صنعاء', khartoum: 'الخرطوم', rabat: 'الرباط', casablanca: 'الدار البيضاء', algiers: 'الجزائر',
-  nouakchott: 'نواكشوط', mogadishu: 'مقديشو', jakarta: 'جاكرتا', islamabad: 'إسلام آباد', karachi: 'كراتشي', lahore: 'لاهور',
-  tehran: 'طهران', brussels: 'بروكسل', amsterdam: 'أمستردام', vienna: 'فيينا', stockholm: 'ستوكهولم', oslo: 'أوسلو',
-  copenhagen: 'كوبنهاغن', madrid: 'مدريد', barcelona: 'برشلونة', milan: 'ميلانو', athens: 'أثينا', sarajevo: 'سراييفو',
-  'new york': 'نيويورك', washington: 'واشنطن', chicago: 'شيكاغو', toronto: 'تورونتو', montreal: 'مونتريال', sydney: 'سيدني',
-  melbourne: 'ملبورن', tokyo: 'طوكيو', beijing: 'بكين', moscow: 'موسكو', 'cape town': 'كيب تاون', johannesburg: 'جوهانسبرغ',
-  nairobi: 'نيروبي', lagos: 'لاغوس', dakar: 'داكار', 'addis ababa': 'أديس أبابا' };
+const AR_CITIES = window.I18N?.cities || {}; // Arabic names of cities, in i18n.js
 // Arabic names an admin typed, by English name (for lists that only carry the English name)
 const HUB_AR = new Map();
 function hubName(name, country, nameAr) {
@@ -840,7 +830,7 @@ routes.country = name => { replaceHash('#/?country=' + name); };
 routes.hubs = (_, query) => { replaceHash('#/' + (query.toString() ? '?' + query : '')); };
 
 // ---------- hub ----------
-routes.hub = async id => {
+routes.hub = async (id, query) => {
   const d = await api('/hubs/' + id);
   const { hub, coordinator, score, events, canManage, myMembership, members } = d;
   const initiatives = d.initiatives || [];
@@ -985,7 +975,8 @@ routes.hub = async id => {
     });
   };
   $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { Sound.play('tap'); show(b.dataset.t); } };
-  show(router.tab && $(`#tabs [data-t=${router.tab}]`) ? router.tab : 'upcoming');
+  const wantTab = router.tab || query?.get('tab');
+  show(wantTab && $(`#tabs [data-t=${wantTab}]`) ? wantTab : 'upcoming');
 
   $('#join')?.addEventListener('click', ev => withBusy(ev.currentTarget, async () => {
     await api(`/hubs/${hub.id}/join`, { method: 'POST' }); confetti(ev.currentTarget); Sound.play('celebrate');
@@ -1441,6 +1432,9 @@ routes.settings = () => {
     ${ME.user ? '' : `<nav class="crumbs"><a href="#/login">${ic('back', 'flip')}${esc(t('Back to sign in'))}</a></nav>`}
     <h1>${esc(t('Settings'))}</h1><p>${esc(t('Make Al Sharq Hubs work the way you like.'))}</p></div></div>
   <div class="settings">
+    ${ME.user && canApprove() ? `<section class="card" id="pushCard"><h3>${ic('bell')}${esc(t('Notifications'))}</h3>
+      <p class="muted small">${esc(t('Get a notification on this device when someone asks to join a hub you manage. It can take a few minutes to arrive.'))}</p>
+      <div id="pushBody"></div></section>` : ''}
     <section class="card"><h3>${ic('globe')}${esc(t('Language'))}</h3>
       <div class="opt-grid">${opt('lang', 'en', 'English', '<b class="lang-glyph">En</b>')}${opt('lang', 'ar', 'العربية', '<b class="lang-glyph">ع</b>')}${opt('lang', 'tr', 'Türkçe', '<b class="lang-glyph">Tr</b>')}</div></section>
     <section class="card"><h3>${ic('sun')}${esc(t('Appearance'))}</h3>
@@ -1469,7 +1463,68 @@ routes.settings = () => {
     if (key === 'sound' && v) Sound.play('success'); else Sound.play('toggle');
   });
   $('#setLogout')?.addEventListener('click', () => $('#logoutBtn')?.click());
+  if ($('#pushCard')) drawPush();
 };
+
+// ---------- push notifications (join requests) ----------
+// People who can approve join requests: admins and the coordinators of at least one hub.
+const canApprove = () => isAdmin() || (ME.coordinating || []).length > 0;
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64urlBytes = s => { const b = atob((s + '==='.slice((s.length + 3) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function currentPushSub() {
+  if (!pushSupported()) return null;
+  const reg = await navigator.serviceWorker.getRegistration();
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+async function enablePush() {
+  const cfg = await api('/push/config');
+  if (!cfg.available) throw new Error(t('Notifications work in the online version of the app.'));
+  if (!cfg.vapid_public) throw new Error(t('Notifications are still being set up. Please try again in a few minutes.'));
+  if (await Notification.requestPermission() !== 'granted') throw new Error(t('Notifications are blocked for this site. Allow them in your browser or phone settings, then try again.'));
+  const reg = await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready;
+  const key = b64urlBytes(cfg.vapid_public);
+  let sub = await reg.pushManager.getSubscription();
+  const sameKey = s => { const k = s?.options?.applicationServerKey; return !k || new Uint8Array(k).join() === key.join(); };
+  if (sub && !sameKey(sub)) { await sub.unsubscribe(); sub = null; }
+  if (!sub) {
+    try { sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }); }
+    catch { throw new Error(t('This device could not be set up for notifications. Private or incognito windows cannot get them.')); }
+  }
+  const j = sub.toJSON();
+  await api('/push/subscribe', { method: 'POST', body: { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, ua: navigator.userAgent.slice(0, 200) } });
+  return reg;
+}
+async function disablePush() {
+  const sub = await currentPushSub();
+  if (sub) { await api('/push/subscribe', { method: 'DELETE', body: { endpoint: sub.endpoint } }).catch(() => {}); await sub.unsubscribe(); }
+}
+async function drawPush() {
+  const box = $('#pushBody'); if (!box) return;
+  if (!pushSupported()) {
+    box.innerHTML = `<div class="notice">${ic('info')}<span>${esc(isIOS() && !isStandalone()
+      ? t('On iPhone and iPad, first add this app to your Home Screen: tap Share, then Add to Home Screen. Open it from there and turn notifications on here.')
+      : t('This browser cannot show notifications. Try Chrome, Edge, Firefox or Safari.'))}</span></div>`;
+    return;
+  }
+  const sub = await currentPushSub().catch(() => null), on = !!sub && Notification.permission === 'granted';
+  box.innerHTML = on
+    ? `<div class="notice ok">${ic('check')}<span>${esc(t('Notifications are on for this device.'))}</span></div>
+       <div class="row"><button class="btn outline" id="pushTest">${ic('bell')}${esc(t('Show a test notification'))}</button>
+       <button class="btn ghost danger-text" id="pushOff">${esc(t('Turn off on this device'))}</button></div>`
+    : `${Notification.permission === 'denied' ? `<div class="notice">${ic('alert')}<span>${esc(t('Notifications are blocked for this site. Allow them in your browser or phone settings, then try again.'))}</span></div>` : ''}
+       <button class="btn" id="pushOn">${ic('bell')}${esc(t('Turn on notifications'))}</button>`;
+  $('#pushOn')?.addEventListener('click', ev => withBusy(ev.currentTarget, async () => {
+    try { await enablePush(); Sound.play('success'); toast(t('Notifications are on for this device.')); drawPush(); }
+    catch (err) { toast(err.message, 'error'); drawPush(); }
+  }));
+  $('#pushOff')?.addEventListener('click', ev => withBusy(ev.currentTarget, async () => { await disablePush(); toast(t('Notifications turned off for this device.'), 'info'); drawPush(); }));
+  $('#pushTest')?.addEventListener('click', async () => {
+    const reg = await navigator.serviceWorker.ready;
+    await reg.showNotification(t('New join request'), { body: t('This is how a join request will look.'), icon: 'img/icon-180.png', badge: 'img/favicon.png', tag: 'test', lang: SETTINGS.lang, dir: SETTINGS.lang === 'ar' ? 'rtl' : 'auto', data: { url: '#/admin?tab=requests' } });
+  });
+}
 
 // ---------- admin ----------
 routes.admin = async (_, query) => {
@@ -1522,11 +1577,11 @@ routes.admin = async (_, query) => {
   }
 
   if (tab === 'requests') {
-    body.innerHTML = d.pending.length ? `<div class="list">${d.pending.map(p => `<div class="card person-row">
+    body.innerHTML = `<a class="notice link-notice" href="#/settings">${ic('bell')}<span>${esc(t('Get a notification on your phone when a new request comes in.'))}</span>${ic('chevron', 'flip')}</a>` + (d.pending.length ? `<div class="list">${d.pending.map(p => `<div class="card person-row">
       ${avatar(p)}<div class="grow"><b>${esc(p.name)}</b><div class="small muted">${esc(p.email)}</div></div>
       <a class="small" href="#/hub/${p.hub_id}">${esc(hubName(p.hub_name, null, p.hub_name_ar))}</a><span class="small muted hide-sm">${esc(fmtShort(p.created_at))}</span>
       <button class="btn sm" data-ok="${p.hub_id}:${p.user_id}">${ic('check')}${esc(t('Approve'))}</button>
-      <button class="btn sm danger" data-no="${p.hub_id}:${p.user_id}">${esc(t('Decline'))}</button></div>`).join('')}</div>` : empty(esc(t('No pending requests.')), 'check');
+      <button class="btn sm danger" data-no="${p.hub_id}:${p.user_id}">${esc(t('Decline'))}</button></div>`).join('')}</div>` : empty(esc(t('No pending requests.')), 'check'));
     body.querySelectorAll('[data-ok],[data-no]').forEach(b => b.onclick = async () => {
       const [h, u] = (b.dataset.ok || b.dataset.no).split(':');
       await api(`/hubs/${h}/members/${u}`, { method: 'PUT', body: { status: b.dataset.ok ? 'approved' : 'removed' } });

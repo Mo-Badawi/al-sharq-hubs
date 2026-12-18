@@ -343,6 +343,7 @@
         attendees: manage ? db.registrations.filter(r => r.event_id === id).map(r => ({ ...card(user(r.user_id)), created_at: r.created_at, checked_in_at: r.checked_in_at || null })) : undefined,
         coordinator: c ? card(c) : null };
     }],
+    ['GET', /^\/push\/config$/, () => ({ available: false })],
     ['GET', /^\/leaderboard$/, () => ({ rules: { perEvent: POINTS_PER_EVENT, perAttendee: POINTS_PER_ATTENDEE }, hubs: hubScores() })],
     ['POST', /^\/events\/(\d+)\/register$/, (q, b, [id], u) => {
       const e = db.events.find(x => x.id === id) || fail(404, 'Event not found.');

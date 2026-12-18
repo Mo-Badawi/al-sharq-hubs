@@ -774,3 +774,7 @@ a.pill:hover { filter: brightness(1.1); }
 .scan-code input { flex: 1; min-width: 0; }
 .scan-code input:not(:placeholder-shown) { text-transform: uppercase; letter-spacing: .08em; }
 @media (max-width: 420px) { .scan-frame { inset: 12% 12%; } .scan-result { flex-wrap: wrap; } }
+
+.link-notice { align-items: center; color: var(--ink); text-decoration: none; }
+.link-notice span { flex: 1; }
+.link-notice:hover { border-color: var(--brand); }

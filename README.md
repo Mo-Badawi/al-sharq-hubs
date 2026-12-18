@@ -22,6 +22,8 @@ Member lists are private. Only admins and that hub's coordinator can see them. E
 
 **QR check-in:** everyone who registers for an event gets a ticket: a QR code with a short backup code (like `K7P2-9XQM`), under **Show my ticket** on the event page. At the door, the event's organisers (the hub's coordinators, admins and the initiative's leads) press **Scan tickets** and point their phone camera at each ticket. The scanner shows who it is and whether they were already checked in, and it also accepts the code typed by hand. Organisers can also check people in, or undo it, straight from the registrations list, which shows how many have arrived and can be searched. Members see "You're checked in" on the event page, and the CSV export includes the check-in time. A ticket only works for its own event.
 
+**Push notifications:** admins and coordinators can turn on notifications under **Settings > Notifications**, on each phone or computer they want them on. They then get a notification when someone asks to join a hub they manage (admins hear about every hub), in their own language; tapping it opens the requests. On iPhone and iPad, add the app to the Home Screen first (Share > Add to Home Screen) and open it from there. The Firebase free plan has no server functions, so `.github/workflows/notify.yml` checks for new requests every 5 minutes and sends the notifications with `scripts/notify.mjs` (GitHub may start these runs a few minutes late). On its first run it creates the push keys and keeps them in Firestore, where no app user can read the private one. GitHub pauses scheduled workflows in a repository with no commits for 60 days; re-enable it under Actions if that happens.
+
 **Roles inside a hub:** coordinators can give members (and themselves) one or more role tags, such as *Social media* or *Session mentor*, and filter the member list by role.
 
 **Activity score (leaderboard):** a hub gets **10 points for every event it has held**, plus **1 point for every person checked in** at a past event (see QR check-in). Registering alone earns no points. Upcoming events add points once they have happened, so nobody can climb the ranking by posting events that never take place. You can change both values at the top of `server.js`.
@@ -102,9 +104,11 @@ server.js     Express API: auth, hubs, events, registrations, scoring, admin
 db.js         SQLite schema and password hashing
 seed.js       First admin and sample data
 firestore.rules         Firebase security rules (roles, privacy, counters)
+scripts/notify.mjs      Push notification sender (run by .github/workflows/notify.yml)
 firestore.indexes.json  Firestore indexes
 public/       Frontend (plain HTML, CSS and JS)
   app.js      Single-page app (routing, screens, forms)
+  sw.js       Service worker that shows push notifications
   firebase-api.js     Backend on Firebase Auth + Firestore
   firebase-config.js  Firebase project settings (public by design)
   vendor/     Bundled Firebase SDK (Apache-2.0), QR code maker (qrcode-generator, MIT) and QR reader (jsQR, Apache-2.0)

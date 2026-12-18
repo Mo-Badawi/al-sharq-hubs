@@ -1,0 +1,48 @@
+name: Send notifications
+
+# Looks for new hub join requests every 5 minutes and sends push notifications to the people who
+# can approve them (see scripts/notify.mjs). Uses the same FIREBASE_SERVICE_ACCOUNT secret as the
+# rules deploy. GitHub may start scheduled runs a few minutes late when it is busy.
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  push:
+    branches: [main]
+    paths: [scripts/notify.mjs, .github/workflows/notify.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: notify
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+            public/i18n.js
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Send push notifications for new join requests
+        env:
+          SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$SERVICE_ACCOUNT" ]; then
+            echo "::error::The FIREBASE_SERVICE_ACCOUNT secret is missing. Add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          printf '%s' "$SERVICE_ACCOUNT" > "$RUNNER_TEMP/sa.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
+          npm install --no-save --no-package-lock --no-audit --no-fund firebase-admin@14 web-push@3
+          node scripts/notify.mjs
+          rm -f "$RUNNER_TEMP/sa.json"

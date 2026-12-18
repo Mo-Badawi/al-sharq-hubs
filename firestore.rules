@@ -309,6 +309,25 @@ service cloud.firestore {
       allow delete: if manages(resource.data.hub_id) || managesEv(get(eventPath(e)).data);
     }
 
+    // ---------- push notifications ----------
+    // One document per device that turned notifications on (its id is the SHA-256 of the push endpoint).
+    // Only the scheduled sender (Admin SDK, outside these rules) reads them all.
+    function validSub(s, d) {
+      return s.size() == 64 && d.user_id == me()
+        && d.keys().hasOnly(['user_id', 'endpoint', 'p256dh', 'auth', 'created_at', 'ua'])
+        && req(d.endpoint, 1000) && d.endpoint.matches('https://.+')
+        && req(d.p256dh, 200) && req(d.auth, 100) && opt(d.get('ua', null), 200) && req(d.created_at, 30);
+    }
+    match /push_subs/{s} {
+      allow read, delete: if signedIn() && resource.data.user_id == me();
+      allow create: if active() && validSub(s, request.resource.data);
+      allow update: if active() && resource.data.user_id == me() && validSub(s, request.resource.data);
+    }
+    // The sender keeps its keys in config/; only the public key is readable.
+    match /config/{c} {
+      allow read: if signedIn() && c == 'push_public';
+    }
+
     // ---------- cross-hub lists (my memberships, my events, admin overview) ----------
     match /{p=**}/members/{m} {
       allow read: if (signedIn() && resource.data.user_id == me()) || isAdmin();

@@ -50,6 +50,23 @@
     ["That is not a valid ticket code.", "هذا ليس رمز تذكرة صالحًا.", "Bu geçerli bir bilet kodu değil."],
     ["Only the event’s organisers can check people in.", "منظّمو الفعالية فقط يمكنهم تسجيل حضور الآخرين.", "Yalnızca etkinliğin düzenleyicileri giriş yapabilir."],
     ["No registration matches this ticket.", "لا يوجد تسجيل يطابق هذه التذكرة.", "Bu biletle eşleşen bir kayıt yok."],
+    ["Notifications", "الإشعارات", "Bildirimler"],
+    ["Get a notification on this device when someone asks to join a hub you manage. It can take a few minutes to arrive.", "استلم إشعارًا على هذا الجهاز عندما يطلب أحدهم الانضمام إلى ديوان تديره. قد يستغرق وصوله بضع دقائق.", "Yönettiğiniz bir merkeze katılmak isteyen olduğunda bu cihazda bildirim alın. Gelmesi birkaç dakika sürebilir."],
+    ["Notifications work in the online version of the app.", "الإشعارات تعمل في النسخة المتصلة من التطبيق.", "Bildirimler uygulamanın çevrimiçi sürümünde çalışır."],
+    ["Notifications are still being set up. Please try again in a few minutes.", "ما زال إعداد الإشعارات جاريًا. حاول مرة أخرى بعد بضع دقائق.", "Bildirimler hâlâ hazırlanıyor. Lütfen birkaç dakika sonra tekrar deneyin."],
+    ["Notifications are blocked for this site. Allow them in your browser or phone settings, then try again.", "الإشعارات محظورة لهذا الموقع. اسمح بها من إعدادات المتصفح أو الهاتف ثم حاول مرة أخرى.", "Bu site için bildirimler engellendi. Tarayıcı veya telefon ayarlarından izin verip tekrar deneyin."],
+    ["On iPhone and iPad, first add this app to your Home Screen: tap Share, then Add to Home Screen. Open it from there and turn notifications on here.", "على iPhone وiPad، أضف التطبيق أولًا إلى الشاشة الرئيسية: اضغط مشاركة ثم «إضافة إلى الشاشة الرئيسية». افتحه من هناك وفعّل الإشعارات من هنا.", "iPhone ve iPad'de önce uygulamayı Ana Ekran'a ekleyin: Paylaş'a, ardından Ana Ekrana Ekle'ye dokunun. Oradan açıp bildirimleri buradan açın."],
+    ["This browser cannot show notifications. Try Chrome, Edge, Firefox or Safari.", "هذا المتصفح لا يدعم الإشعارات. جرّب Chrome أو Edge أو Firefox أو Safari.", "Bu tarayıcı bildirim gösteremiyor. Chrome, Edge, Firefox veya Safari deneyin."],
+    ["Notifications are on for this device.", "الإشعارات مفعّلة على هذا الجهاز.", "Bu cihazda bildirimler açık."],
+    ["Show a test notification", "اعرض إشعارًا تجريبيًا", "Deneme bildirimi göster"],
+    ["Turn off on this device", "أوقفها على هذا الجهاز", "Bu cihazda kapat"],
+    ["Turn on notifications", "فعّل الإشعارات", "Bildirimleri aç"],
+    ["Notifications turned off for this device.", "أُوقفت الإشعارات على هذا الجهاز.", "Bu cihazda bildirimler kapatıldı."],
+    ["New join request", "طلب انضمام جديد", "Yeni katılma isteği"],
+    ["This is how a join request will look.", "هكذا سيبدو إشعار طلب الانضمام.", "Katılma isteği bildirimi böyle görünecek."],
+    ["This device could not be set up for notifications.", "تعذّر إعداد هذا الجهاز للإشعارات.", "Bu cihaz bildirimler için ayarlanamadı."],
+    ["This device could not be set up for notifications. Private or incognito windows cannot get them.", "تعذّر إعداد هذا الجهاز للإشعارات. النوافذ الخاصة أو المتخفية لا تستقبلها.", "Bu cihaz bildirimler için ayarlanamadı. Gizli pencereler bildirim alamaz."],
+    ["Get a notification on your phone when a new request comes in.", "استلم إشعارًا على هاتفك عند وصول طلب جديد.", "Yeni bir istek geldiğinde telefonunuza bildirim alın."],
     ["Main", "القائمة الرئيسية", "Ana menü"],
     ["Settings", "الإعدادات", "Ayarlar"],
     ["Account menu", "قائمة الحساب", "Hesap menüsü"],
@@ -450,5 +467,18 @@
   ];
   const ar = {}, tr = {};
   for (const [en, a, t] of T) { ar[en] = a; tr[en] = t; }
-  window.I18N = { ar, tr };
+  // Arabic names of cities, for hub names ("Doha Hub" reads as ديوان الدوحة). Also used by scripts/notify.mjs.
+  const cities = { doha: 'الدوحة', istanbul: 'إسطنبول', ankara: 'أنقرة', izmir: 'إزمير', bursa: 'بورصة', gaziantep: 'غازي عنتاب',
+    amman: 'عمّان', 'kuala lumpur': 'كوالالمبور', london: 'لندن', manchester: 'مانشستر', paris: 'باريس', berlin: 'برلين', cairo: 'القاهرة',
+    alexandria: 'الإسكندرية', gaza: 'غزة', jerusalem: 'القدس', ramallah: 'رام الله', nablus: 'نابلس', hebron: 'الخليل', tunis: 'تونس',
+    tripoli: 'طرابلس', rome: 'روما', beirut: 'بيروت', damascus: 'دمشق', aleppo: 'حلب', baghdad: 'بغداد', riyadh: 'الرياض',
+    jeddah: 'جدة', mecca: 'مكة', medina: 'المدينة', dubai: 'دبي', 'abu dhabi': 'أبوظبي', kuwait: 'الكويت', muscat: 'مسقط',
+    manama: 'المنامة', sanaa: 'صنعاء', khartoum: 'الخرطوم', rabat: 'الرباط', casablanca: 'الدار البيضاء', algiers: 'الجزائر',
+    nouakchott: 'نواكشوط', mogadishu: 'مقديشو', jakarta: 'جاكرتا', islamabad: 'إسلام آباد', karachi: 'كراتشي', lahore: 'لاهور',
+    tehran: 'طهران', brussels: 'بروكسل', amsterdam: 'أمستردام', vienna: 'فيينا', stockholm: 'ستوكهولم', oslo: 'أوسلو',
+    copenhagen: 'كوبنهاغن', madrid: 'مدريد', barcelona: 'برشلونة', milan: 'ميلانو', athens: 'أثينا', sarajevo: 'سراييفو',
+    'new york': 'نيويورك', washington: 'واشنطن', chicago: 'شيكاغو', toronto: 'تورونتو', montreal: 'مونتريال', sydney: 'سيدني',
+    melbourne: 'ملبورن', tokyo: 'طوكيو', beijing: 'بكين', moscow: 'موسكو', 'cape town': 'كيب تاون', johannesburg: 'جوهانسبرغ',
+    nairobi: 'نيروبي', lagos: 'لاغوس', dakar: 'داكار', 'addis ababa': 'أديس أبابا' };
+  window.I18N = { ar, tr, cities };
 })();

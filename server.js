@@ -387,6 +387,8 @@ app.get('/api/events/:id/poster', (req, res) => {
   sendDataUrl(res, one('SELECT poster FROM events WHERE id=?', Number(req.params.id))?.poster);
 });
 
+// Push notifications are sent by the Firebase version (see .github/workflows/notify.yml).
+app.get('/api/push/config', (_req, res) => res.json({ available: false }));
 app.get('/api/leaderboard', (_req, res) => res.json({
   rules: { perEvent: POINTS_PER_EVENT, perAttendee: POINTS_PER_ATTENDEE }, hubs: hubScores(),
 }));

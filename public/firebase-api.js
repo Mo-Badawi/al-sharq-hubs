@@ -54,6 +54,7 @@
   class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
   const fail = (s, m) => { throw new HttpError(s, m); };
   const sqlNow = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const sha256Hex = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(x => x.toString(16).padStart(2, '0')).join('');
   // Ticket codes: 8 characters without look-alikes (no 0/O, 1/I/L). The QR holds "ASH1:<event id>:<code>".
   const TICKET_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const ticketCode = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), x => TICKET_ABC[x % TICKET_ABC.length]).join('');
@@ -664,6 +665,22 @@
           ? { registered_count: Math.max(0, (es.data().registered_count || 0) - 1), checked_in_count: Math.max(0, (es.data().checked_in_count || 0) - 1), ci_last: u.id }
           : { registered_count: Math.max(0, (es.data().registered_count || 0) - 1) });
       });
+      return { ok: true };
+    }],
+    // ---------- push notifications (sent by the scheduled job in .github/workflows/notify.yml) ----------
+    ['GET', R('/push/config'), async () => {
+      const s = await F.getDoc(d('config/push_public')).catch(() => null);
+      return { available: true, vapid_public: s?.data()?.vapid_public || null };
+    }],
+    ['POST', R('/push/subscribe'), async (q, b, _, u) => {
+      const endpoint = str(b.endpoint, 1000), p256dh = str(b.p256dh, 200), auth = str(b.auth, 100);
+      if (!endpoint || !/^https:\/\//.test(endpoint) || !p256dh || !auth) fail(400, 'This device could not be set up for notifications.');
+      await F.setDoc(d('push_subs/' + await sha256Hex(endpoint)), { user_id: u.id, endpoint, p256dh, auth, created_at: sqlNow(), ua: str(b.ua, 200) || null });
+      return { ok: true };
+    }],
+    ['DELETE', R('/push/subscribe'), async (q, b) => {
+      const endpoint = str(b.endpoint, 1000);
+      if (endpoint) await F.deleteDoc(d('push_subs/' + await sha256Hex(endpoint))).catch(() => {});
       return { ok: true };
     }],
     // ---------- check-in (the event's hub managers and initiative leads) ----------
