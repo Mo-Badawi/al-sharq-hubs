@@ -122,7 +122,7 @@ if (fresh.length) {
     const target = { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, body = JSON.stringify(payload);
     const host = (() => { try { return new URL(sub.endpoint).host; } catch { return '?'; } })();
     try {
-      try { await webpush.sendNotification(target, body, { TTL: 24 * 3600, urgency: 'high', topic: 'join-requests' }); }
+      try { await webpush.sendNotification(target, body, { TTL: 24 * 3600, urgency: 'high' } /* no Topic header: Apple refuses it (BadWebPushTopic) */); }
       catch (e) {
         if (e.statusCode !== 400) throw e;
         // some push services refuse optional headers: try once more with the plain message
