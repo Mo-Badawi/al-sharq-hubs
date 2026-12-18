@@ -87,7 +87,7 @@ for (const m of pending) {
   fresh.push({ id, req: m });
 }
 for (const id of done.keys()) if (!stillPending.has(id)) { w.delete(db.doc('notified/' + id)); writes++; } // approved or declined
-console.log(`${pending.length} pending request(s), ${fresh.length} new.`);
+console.log(`${pending.length} pending request(s), ${fresh.length} new. ${(await db.collection('push_subs').count().get()).data().count} device(s) signed up in total.`);
 
 if (fresh.length) {
   // ---------- who hears about each request ----------
