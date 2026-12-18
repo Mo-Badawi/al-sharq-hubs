@@ -260,6 +260,8 @@ async function withBusy(btn, fn) {
   if (btn) { btn.disabled = true; btn.classList.add('busy'); }
   try { return await fn(); } finally { if (btn) { btn.disabled = false; btn.classList.remove('busy'); } }
 }
+// A button action that runs once at a time and explains what went wrong if it fails.
+const act = (btn, fn) => withBusy(btn, async () => { try { await fn(); } catch (err) { toast(err.message, 'error'); } });
 
 // ---------- images: resize client-side before upload ----------
 function readImage(file, { max = 1200, quality = 0.82, square = false } = {}) {
@@ -344,6 +346,33 @@ function hubCard(h) {
       ${h.upcoming !== undefined ? pill(count(h.upcoming, '{n} upcoming', '{n} upcoming'), h.upcoming ? 'accent' : 'grey', 'calendar') : ''}</div>
   </a>`;
 }
+// "today", "tomorrow", "in 3 days" in the app's language, or "Happening now" while an event runs.
+function whenLabel(e) {
+  const start = toDate(e.starts_at).getTime(), end = e.ends_at ? toDate(e.ends_at).getTime() : start + 3 * 3600e3, now = Date.now();
+  if (now >= start && now <= end) return { text: t('Happening now'), live: true };
+  if (now > end) return null;
+  const rtf = new Intl.RelativeTimeFormat(LOCALE(), { numeric: 'auto' });
+  const hours = (start - now) / 3600e3;
+  const day = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x.getTime(); };
+  const days = Math.round((day(start) - day(now)) / 864e5);
+  let text;
+  if (hours < 1) text = rtf.format(Math.max(1, Math.round(hours * 60)), 'minute');
+  else if (days === 0) text = rtf.format(Math.round(hours), 'hour');
+  else if (days <= 13) text = rtf.format(days, 'day');
+  else return null;
+  return { text: text.charAt(0).toLocaleUpperCase(LOCALE()) + text.slice(1), soon: days <= 1 };
+}
+const whenPill = e => { const w = whenLabel(e); return w ? `<span class="pill when ${w.live ? 'live' : w.soon ? 'soon' : ''}">${w.live ? '<i class="live-dot"></i>' : ic('clock')}${esc(w.text)}</span>` : ''; };
+async function shareLink(title, url = location.href) {
+  try {
+    if (navigator.share) await navigator.share({ title, url });
+    else { await navigator.clipboard.writeText(url); toast(t('Link copied')); }
+  } catch { /* cancelled */ }
+}
+function greeting(name) {
+  const h = new Date().getHours();
+  return t(h < 5 ? 'Good evening, {name}' : h < 12 ? 'Good morning, {name}' : h < 18 ? 'Good afternoon, {name}' : 'Good evening, {name}', { name });
+}
 function eventStatus(e) {
   const past = isPast(e.starts_at), full = e.capacity && e.registered_count >= e.capacity;
   return past ? pill(t('Ended'), 'grey') : full ? pill(t('Full'), 'warn', 'x') : pill(t('Open'), 'ok', 'check');
@@ -361,9 +390,9 @@ function eventCard(e, { showHub = true } = {}) {
       <div class="datebox"><span class="m">${esc(d.toLocaleString(LOCALE(), { month: 'short' }))}</span><span class="d">${d.toLocaleString(LOCALE(), { day: 'numeric' })}</span></div>
       <div class="grow">
         <h3 class="clamp-2">${esc(e.title)}</h3>
-        <div class="muted small">${showHub ? `${flag(e.country)} ${esc(hubName(e.hub_name, e.country, e.hub_name_ar))} · ` : ''}${esc(fmt(e.starts_at, { weekday: 'short' }))} ${esc(fmtTime(e.starts_at))}</div>
+        <div class="muted small">${showHub ? `${flag(e.country)} ${esc(hubName(e.hub_name, e.country, e.hub_name_ar))} · ` : ''}<bdi class="nowrap">${esc(fmt(e.starts_at, { weekday: 'short', day: 'numeric', month: 'short' }))} · ${esc(fmtTime(e.starts_at))}</bdi></div>
         ${e.initiative_name ? `<div class="init-line small">${ic('rocket')}<span>${esc(e.initiative_name)}</span></div>` : ''}
-        <div class="meta">${eventStatus(e)}${e.members_only ? pill(t('Members only'), 'gold', 'lock') : ''}
+        <div class="meta">${past ? eventStatus(e) : whenPill(e) || eventStatus(e)}${e.members_only ? pill(t('Members only'), 'gold', 'lock') : ''}
           <span class="small muted">${ic('users')} ${e.registered_count}${e.capacity ? ` / ${e.capacity}` : ''}</span></div>
       </div>
     </div></a>`;
@@ -376,6 +405,7 @@ const INIT_LINKS = [['website', 'Website', 'globe'], ['youtube', 'YouTube', 'you
 // Hub managers (admins, coordinator, co-coordinators) vs initiative leads.
 const isHubManager = hubId => isAdmin() || (ME.coordinating || []).some(h => String(h.id) === String(hubId));
 const leadsIt = i => !!ME.user && (i.lead_ids || []).map(String).includes(String(ME.user.id));
+const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return String(u || ''); } };
 const safeHref = v => (/^https?:\/\//i.test(String(v || '')) ? v : null);
 const igHref = h => 'https://instagram.com/' + encodeURIComponent(String(h).replace(/^@/, ''));
 const initLogo = (i, size = '') => i.logo_url
@@ -628,7 +658,7 @@ routes.login = (_, query) => {
   });
 };
 async function signOut() {
-  await api('/auth/logout', { method: 'POST' });
+  await api('/auth/logout', { method: 'POST' }).catch(() => {});
   ME = { user: null }; renderShell(); location.hash = '#/login'; toast(t('You have signed out.'), 'info');
 }
 // Country is required: flag the picker, explain, and open it.
@@ -779,20 +809,35 @@ document.addEventListener('keydown', e => {
 // ---------- home: hubs ----------
 routes[''] = async (_, query) => {
   const country = query.get('country') || '', q = (query.get('q') || '').trim();
-  const [stats, countries, hubs, events] = await Promise.all([api('/stats'), api('/countries'), api('/hubs'), api('/events')]);
-  const ql = q.toLowerCase();
-  const list = hubs.filter(h => (!country || h.country === country) &&
-    (!ql || [h.name, hubName(h.name, h.country, h.name_ar), h.city, h.country, countryName(h.country), h.description].join(' ').toLowerCase().includes(ql)));
+  const [stats, countries, hubs, events, waiting] = await Promise.all([api('/stats'), api('/countries'), api('/hubs'), api('/events'),
+    canApprove() ? api('/requests/pending').catch(() => []) : []]);
+  const matches = v => { const f = fold(v.trim()); return hubs.filter(h => (!country || h.country === country) &&
+    (!f || fold([h.name, hubName(h.name, h.country, h.name_ar), h.city, cityName(h.city), h.country, countryName(h.country), h.description].join(' ')).includes(f))); };
+  const list = matches(q);
+  // what needs this person: join requests to answer, or a first hub to join
+  const waitingTotal = waiting.reduce((n, w) => n + w.n, 0);
+  const attention = waitingTotal ? `<section class="section attention-wrap">${isAdmin() || waiting.length === 1
+      ? `<a class="card attention" href="${isAdmin() && waiting.length > 1 ? '#/admin?tab=requests' : `#/hub/${esc(waiting[0].hub_id)}?tab=requests`}">
+        <span class="att-ic">${ic('bell')}<b>${waitingTotal}</b></span><span class="grow"><b>${esc(count(waitingTotal, '{n} join request is waiting', '{n} join requests are waiting'))}</b>
+        <span class="small muted">${esc(waiting.map(w => hubName(w.hub_name, w.country, w.hub_name_ar)).join(SETTINGS.lang === 'ar' ? '، ' : ', '))}</span></span>${ic('chevron', 'flip')}</a>`
+      : waiting.map(w => `<a class="card attention" href="#/hub/${esc(w.hub_id)}?tab=requests"><span class="att-ic">${ic('bell')}<b>${w.n}</b></span>
+        <span class="grow"><b>${esc(count(w.n, '{n} join request is waiting', '{n} join requests are waiting'))}</b><span class="small muted">${esc(hubName(w.hub_name, w.country, w.hub_name_ar))}</span></span>${ic('chevron', 'flip')}</a>`).join('')}</section>` : '';
+  const newcomer = !isAdmin() && !(ME.memberships || []).length && !(ME.coordinating || []).length && !(ME.leading || []).length;
+  const homeHub = newcomer && hubs.some(h => h.country === ME.user.country) ? ME.user.country : '';
+  const getStarted = newcomer && !country && !q ? `<section class="section"><div class="card start-card">
+      <span class="start-ic">${ic('sparkle')}</span><div class="grow"><h3>${esc(t('Find your hub'))}</h3>
+      <p class="muted small">${esc(t('Join the hub near you to hear about its activities first and register for members-only events.'))}</p></div>
+      <a class="btn sm" href="${homeHub ? '#/?country=' + encodeURIComponent(homeHub) : '#hubsSection'}" ${homeHub ? '' : 'data-jump="hubsSection"'}>${homeHub ? flag(homeHub, 'sm') : ic('search')}${esc(homeHub ? t('Hubs in {country}', { country: countryName(homeHub) }) : t('Browse hubs'))}</a></div></section>` : '';
   const mine = (ME.registrations || []).filter(e => !isPast(e.starts_at));
   const first = ME.user.name.split(' ')[0];
   app.innerHTML = `
   <section class="hero">
     <div class="hero-inner">
       <div>
-        <p class="eyebrow">${esc(t('Welcome back, {name}', { name: first }))}</p>
+        <p class="eyebrow">${esc(greeting(first))}</p>
         <h1>${esc(t('All Al Sharq Youth hubs. One place.'))}</h1>
         <form class="searchbar" id="search" role="search">${ic('search')}
-          <input name="q" value="${esc(q)}" placeholder="${esc(t('Search a hub, city or country…'))}" aria-label="${esc(t('Search'))}" />
+          <input name="q" type="search" value="${esc(q)}" placeholder="${esc(t('Search a hub, city or country…'))}" aria-label="${esc(t('Search'))}" autocomplete="off" enterkeyhint="search" />
           <button class="btn" aria-label="${esc(t('Search'))}">${ic('search', 'only-sm')}<span class="hide-xs">${esc(t('Search'))}</span></button></form>
       </div>
       <div class="stats">
@@ -803,28 +848,41 @@ routes[''] = async (_, query) => {
     </div>
   </section>
 
+  ${attention}${getStarted}
   ${mine.length ? `<section class="section"><div class="section-head"><h2>${esc(t('Your next events'))}</h2><a href="#/profile">${esc(t('See all'))} ${ic('chevron', 'flip')}</a></div>
     <div class="scroller">${mine.slice(0, 6).map(e => eventCard(e)).join('')}</div></section>` : ''}
 
-  <section class="section">
-    <div class="section-head"><h2>${esc(t('Hubs'))}</h2><span class="muted small">${esc(count(list.length, '{n} hub', '{n} hubs'))}</span></div>
+  <section class="section" id="hubsSection">
+    <div class="section-head"><h2>${esc(t('Hubs'))}</h2><span class="muted small" id="hubCount">${esc(count(list.length, '{n} hub', '{n} hubs'))}</span></div>
     <div class="chips" role="tablist" aria-label="${esc(t('Filter by country'))}">
       <a href="#/${q ? '?q=' + encodeURIComponent(q) : ''}" class="chip ${!country ? 'active' : ''}">${ic('globe')}${esc(t('All countries'))}</a>
       ${countries.map(c => `<a href="#/?country=${encodeURIComponent(c.country)}${q ? '&q=' + encodeURIComponent(q) : ''}" class="chip ${country === c.country ? 'active' : ''}">
         ${flag(c.country)}${esc(countryName(c.country))}<span class="chip-count">${c.hubs}</span></a>`).join('')}
     </div>
-    <div class="grid">${list.map(hubCard).join('') || empty(esc(t('No hubs match your search.')), 'search')}</div>
+    <div class="grid" id="hubGrid">${list.map(hubCard).join('') || empty(esc(t('No hubs match your search.')), 'search')}</div>
   </section>
 
   <section class="section"><div class="section-head"><h2>${esc(t('Coming up'))}</h2><a href="#/events">${esc(t('All events'))} ${ic('chevron', 'flip')}</a></div>
     <div class="grid events">${events.filter(e => !country || e.country === country).slice(0, 6).map(e => eventCard(e)).join('') || empty(esc(t('No upcoming events right now.')), 'calendar')}</div>
   </section>`;
-  $('#search').onsubmit = e => {
-    e.preventDefault();
-    const v = formData(e.target).q.trim();
-    const p = new URLSearchParams(); if (v) p.set('q', v); if (country) p.set('country', country);
-    location.hash = '#/' + (p.toString() ? '?' + p : '');
+  // results update while typing; the address keeps the search so Back and sharing still work
+  const hashFor = v => { const p = new URLSearchParams(); if (v) p.set('q', v); if (country) p.set('country', country); return '#/' + (p.toString() ? '?' + p : ''); };
+  let typing;
+  const drawHubs = v => {
+    const l = matches(v);
+    $('#hubGrid').innerHTML = l.map(hubCard).join('') || empty(esc(t('No hubs match your search.')), 'search', `<button type="button" class="btn sm outline" id="clearSearch">${esc(t('Clear search'))}</button>`);
+    $('#hubCount').textContent = count(l.length, '{n} hub', '{n} hubs');
+    $('#clearSearch')?.addEventListener('click', () => { $('#search [name=q]').value = ''; drawHubs(''); $('#search [name=q]').focus(); });
+    $$('.chips a.chip').forEach(a => { const u = new URLSearchParams((a.getAttribute('href').split('?')[1]) || ''); if (v) u.set('q', v); else u.delete('q'); a.setAttribute('href', '#/' + (u.toString() ? '?' + u : '')); });
+    const h = hashFor(v.trim());
+    if (location.hash !== h) { history.replaceState(history.state, '', h); router.last = currentRoute().key; }
   };
+  $('#search [name=q]').addEventListener('input', ev => { clearTimeout(typing); typing = setTimeout(() => drawHubs(ev.target.value), 160); });
+  $('#search').onsubmit = e => {
+    e.preventDefault(); clearTimeout(typing); drawHubs(formData(e.target).q);
+    e.target.q.blur(); $('#hubsSection').scrollIntoView({ behavior: motionOn() ? 'smooth' : 'auto', block: 'start' });
+  };
+  $$('[data-jump]').forEach(a => a.onclick = ev => { ev.preventDefault(); $('#' + a.dataset.jump).scrollIntoView({ behavior: motionOn() ? 'smooth' : 'auto' }); });
 };
 routes.country = name => { replaceHash('#/?country=' + name); };
 routes.hubs = (_, query) => { replaceHash('#/' + (query.toString() ? '?' + query : '')); };
@@ -853,7 +911,7 @@ routes.hub = async (id, query) => {
           <span class="score-ic">${ic('trophy')}</span>
           <span class="score-txt"><b>${score?.score ?? 0}</b><small>${esc(t('Points'))}</small></span>
           <span class="score-rank">#${score?.rank ?? '–'}</span></a>
-          <div>${action}</div></div>
+          <div class="hub-actions">${action}<button class="btn white ghosty icon-only" id="shareHub" aria-label="${esc(t('Share'))}" title="${esc(t('Share'))}">${ic('share')}</button></div></div>
       </div>
     </div>
   </div>
@@ -871,7 +929,7 @@ routes.hub = async (id, query) => {
         ${canManage ? `<button role="tab" data-t="members">${esc(t('Members'))} <span class="tab-count">${approved.length}</span></button>
           <button role="tab" data-t="requests">${esc(t('Requests'))} <span class="tab-count ${pending.length ? 'hot' : ''}">${pending.length}</span></button>` : ''}
       </div>
-      ${canManage ? `<div class="row toolbar">
+      ${canManage ? `<div class="row toolbar hub-tools">
         <button class="btn" id="addEvent">${ic('calplus')}${esc(t('New event'))}</button>
         <button class="btn outline" id="addMember">${ic('users')}${esc(t('Add member'))}</button>
         <button class="btn ghost" id="editHub">${ic('edit')}${esc(t('Edit hub'))}</button></div>` : ''}
@@ -908,6 +966,7 @@ routes.hub = async (id, query) => {
     : empty(esc(isPending ? t('No pending requests.') : t('No members yet.')), 'users');
   const show = tab => {
     $$('#tabs button').forEach(b => { b.classList.toggle('active', b.dataset.t === tab); b.setAttribute('aria-selected', b.dataset.t === tab); });
+    fitTabs(app);
     body.classList.remove('fade-in'); void body.offsetWidth; body.classList.add('fade-in');
     body.innerHTML = tab === 'upcoming' ? `<div class="grid events">${upcoming.map(e => eventCard(e, { showHub: false })).join('') || empty(esc(t('No upcoming events — check back soon.')), 'calendar')}</div>`
       : tab === 'past' ? `<div class="grid events">${past.map(e => eventCard(e, { showHub: false })).join('') || empty(esc(t('No past events yet.')), 'calendar')}</div>`
@@ -969,23 +1028,28 @@ routes.hub = async (id, query) => {
     body.querySelectorAll('[data-approve],[data-remove]').forEach(b => b.onclick = async () => {
       const uid = b.dataset.approve || b.dataset.remove;
       if (b.dataset.remove && !(await confirmDialog(t('Remove {name} from this hub?', { name: b.dataset.name }), { confirmText: t('Remove'), danger: true }))) return;
-      await api(`/hubs/${hub.id}/members/${uid}`, { method: 'PUT', body: { status: b.dataset.approve ? 'approved' : 'removed' } });
-      toast(b.dataset.approve ? t('Member approved') : t('Removed'));
-      router({ quiet: true, tab });
+      await act(b, async () => {
+        await api(`/hubs/${hub.id}/members/${uid}`, { method: 'PUT', body: { status: b.dataset.approve ? 'approved' : 'removed' } });
+        if (b.dataset.approve) Sound.play('celebrate');
+        toast(b.dataset.approve ? t('Member approved') : t('Removed'));
+        router({ quiet: true, tab });
+      });
     });
   };
   $('#tabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { Sound.play('tap'); show(b.dataset.t); } };
   const wantTab = router.tab || query?.get('tab');
   show(wantTab && $(`#tabs [data-t=${wantTab}]`) ? wantTab : 'upcoming');
 
-  $('#join')?.addEventListener('click', ev => withBusy(ev.currentTarget, async () => {
-    await api(`/hubs/${hub.id}/join`, { method: 'POST' }); confetti(ev.currentTarget); Sound.play('celebrate');
+  $('#join')?.addEventListener('click', ev => act(ev.currentTarget, async () => {
+    await api(`/hubs/${hub.id}/join`, { method: 'POST' }); confetti(ev.currentTarget); Sound.play('celebrate'); navigator.vibrate?.(30);
     toast(t('Request sent to the coordinator')); await loadMe(); router({ quiet: true });
   }));
-  $('#leave')?.addEventListener('click', async () => {
+  $('#leave')?.addEventListener('click', async ev => {
+    const btn = ev.currentTarget;
     if (!(await confirmDialog(myMembership === 'approved' ? t('Leave this hub?') : t('Cancel your join request?'), { danger: true, confirmText: t('Yes') }))) return;
-    await api(`/hubs/${hub.id}/join`, { method: 'DELETE' }); await loadMe(); router({ quiet: true });
+    await act(btn, async () => { await api(`/hubs/${hub.id}/join`, { method: 'DELETE' }); toast(myMembership === 'approved' ? t('You left the hub.') : t('Request cancelled'), 'info'); await loadMe(); router({ quiet: true }); });
   });
+  $('#shareHub').onclick = () => shareLink(hubName(hub.name, hub.country, hub.name_ar), location.href.split('?')[0]);
   $('#addEvent')?.addEventListener('click', () => eventForm(hub.id, null, { initiatives }));
   $('#addInit')?.addEventListener('click', () => initForm(hub.id));
   $('#addMember')?.addEventListener('click', () => memberForm(hub));
@@ -1043,13 +1107,13 @@ routes.event = async id => {
         <div>
           <div class="meta">${e.initiative_name ? `<a class="pill on-dark" href="#/initiative/${esc(e.initiative_id)}">${ic('rocket')}${esc(e.initiative_name)}</a>` : ''}${e.category ? pill(t(e.category), 'on-dark') : ''}${eventStatus(e)}${e.members_only ? pill(t('Members only'), 'gold', 'lock') : ''}</div>
           <h1>${esc(e.title)}</h1>
-          <p class="hero-sub">${ic('calendar')} ${esc(fmtDay(e.starts_at))}</p>
+          <p class="hero-sub">${ic('calendar')} ${esc(fmtDay(e.starts_at))} ${past ? '' : whenPill(e)}</p>
           <p class="hero-sub">${ic('clock')} <bdi>${esc(fmtTime(e.starts_at))}</bdi>${e.ends_at ? ' – <bdi>' + esc(fmtTime(e.ends_at)) + '</bdi>' : ''}</p>
         </div>
       </div>
     </div>
   </div>
-  <div class="layout">
+  <div class="layout event-layout">
     <div class="card">
       <h3>${esc(t('About this event'))}</h3>
       <p class="pre" dir="auto">${esc(e.description || t('No description yet.'))}</p>
@@ -1058,7 +1122,7 @@ routes.event = async id => {
         <div class="fact">${ic('users')}<div><span>${esc(t('Registered'))}</span><b>${e.registered_count}${e.capacity ? ` / ${e.capacity}` : ''}</b>
           ${spots !== null && !past ? `<small>${esc(count(spots, '{n} spot left', '{n} spots left'))}</small>` : ''}</div></div>
         <div class="fact">${ic('link')}<div><span>${esc(t('Link to attend'))}</span><b>${e.attend_link
-          ? `<a href="${esc(e.attend_link)}" target="_blank" rel="noopener noreferrer">${esc(new URL(e.attend_link).hostname)}</a>`
+          ? `<a href="${esc(e.attend_link)}" target="_blank" rel="noopener noreferrer">${esc(hostOf(e.attend_link))}</a>`
           : esc(e.has_attend_link ? t('Shared after you register') : t('None'))}</b></div></div>
       </div>
       ${e.capacity ? `<div class="bar cap"><i style="width:${Math.min(100, (e.registered_count / e.capacity) * 100)}%"></i></div>` : ''}
@@ -1067,7 +1131,7 @@ routes.event = async id => {
     </div>
     <aside class="side">
       <div class="card action-card">${action}<button class="btn block ghost" id="share">${ic('share')}${esc(t('Share'))}</button></div>
-      ${coordinator ? `<div class="card"><h3>${esc(t('Questions?'))}</h3><div class="person">${avatar(coordinator)}
+      ${coordinator ? `<div class="card questions-card"><h3>${esc(t('Questions?'))}</h3><div class="person">${avatar(coordinator)}
         <div><b>${esc(coordinator.name)}</b><div class="small muted">${esc(t('Hub coordinator'))}</div>
         <a class="link-row small" href="mailto:${esc(coordinator.email)}">${ic('mail')}${esc(coordinator.email)}</a></div></div></div>` : ''}
     </aside>
@@ -1090,23 +1154,19 @@ routes.event = async id => {
       await loadMe(); router({ quiet: true });
     } catch (err) { toast(err.message, 'error'); }
   }));
-  $('#unreg')?.addEventListener('click', async () => {
+  $('#unreg')?.addEventListener('click', async ev => {
+    const btn = ev.currentTarget;
     if (!(await confirmDialog(t('Cancel your registration for this event?'), { danger: true, confirmText: t('Cancel registration') }))) return;
-    await api(`/events/${id}/register`, { method: 'DELETE' }); toast(t('Registration cancelled'), 'info'); await loadMe(); router({ quiet: true });
+    await act(btn, async () => { await api(`/events/${id}/register`, { method: 'DELETE' }); toast(t('Registration cancelled'), 'info'); await loadMe(); router({ quiet: true }); });
   });
-  $('#ics')?.addEventListener('click', () => downloadICS(e));
-  $('#share').onclick = async () => {
-    const url = location.href;
-    try {
-      if (navigator.share) await navigator.share({ title: e.title, url });
-      else { await navigator.clipboard.writeText(url); toast(t('Link copied')); }
-    } catch { /* cancelled */ }
-  };
+  $('#ics')?.addEventListener('click', () => calendarChoice(e));
+  $('#share').onclick = () => shareLink(e.title);
   $('#posterBtn')?.addEventListener('click', () => modal(e.title, `<img class="poster-view" src="${esc(e.poster_url)}" alt="${esc(t('Event poster'))}" />`, null, { wide: true }));
   $('#edit')?.addEventListener('click', () => eventForm(e.hub_id, e));
-  $('#del')?.addEventListener('click', async () => {
+  $('#del')?.addEventListener('click', async ev => {
+    const btn = ev.currentTarget;
     if (!(await confirmDialog(t('Delete this event? Registrations will be removed too.'), { danger: true, confirmText: t('Delete') }))) return;
-    await api('/events/' + id, { method: 'DELETE' }); toast(t('Event deleted')); location.hash = '#/hub/' + e.hub_id;
+    await act(btn, async () => { await api('/events/' + id, { method: 'DELETE' }); toast(t('Event deleted')); replaceHash('#/hub/' + e.hub_id); });
   });
   $('#csv')?.addEventListener('click', () => {
     const rows = [['Name', 'Email', 'Phone', 'Registered at', 'Checked in at'], ...attendees.map(a => [a.name, a.email, a.phone || '', a.created_at, a.checked_in_at || ''])];
@@ -1238,6 +1298,18 @@ function downloadFile(content, filename, type) {
   a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+function calendarChoice(e) {
+  const stamp = s => toDate(s).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const end = e.ends_at || new Date(toDate(e.starts_at).getTime() + 2 * 36e5).toISOString().slice(0, 19).replace('T', ' ');
+  const g = 'https://calendar.google.com/calendar/render?' + new URLSearchParams({ action: 'TEMPLATE', text: e.title, dates: `${stamp(e.starts_at)}/${stamp(end)}`,
+    details: (e.description || '') + (e.attend_link ? '\n' + e.attend_link : '') + '\n' + location.href, location: e.location || e.attend_link || '' });
+  modal(t('Add to calendar'), `<div class="cal-choices">
+      <a class="card cal-opt" href="${esc(g)}" target="_blank" rel="noopener noreferrer"><span class="cal-ic g">${ic('calendar')}</span><span class="grow"><b>Google Calendar</b><span class="small muted">${esc(t('Opens in a new tab'))}</span></span>${ic('external')}</a>
+      <button type="button" class="card cal-opt" id="icsDl"><span class="cal-ic">${ic('download')}</span><span class="grow"><b>${esc(t('Apple, Outlook and others'))}</b><span class="small muted">${esc(t('Downloads a calendar file'))}</span></span>${ic('chevron', 'flip')}</button></div>`, (box, close) => {
+    $('#icsDl', box).onclick = () => { downloadICS(e); close(); toast(t('Calendar file downloaded')); };
+    $$('a.cal-opt', box).forEach(a => a.addEventListener('click', () => setTimeout(close, 50)));
+  });
+}
 function downloadICS(e) {
   const stamp = s => toDate(s).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
   const end = e.ends_at || new Date(toDate(e.starts_at).getTime() + 2 * 36e5).toISOString().slice(0, 19).replace('T', ' ');
@@ -1254,15 +1326,17 @@ function downloadICS(e) {
 routes.leaderboard = async () => {
   const { rules, hubs } = await api('/leaderboard');
   const max = Math.max(1, ...hubs.map(h => h.score));
+  const myIds = new Set([...(ME.memberships || []).filter(m => m.status === 'approved'), ...(ME.coordinating || [])].map(h => String(h.id)));
+  const mineTag = h => myIds.has(String(h.id)) ? `<span class="pill gold mine-pill">${ic('star')}${esc(t('Your hub'))}</span>` : '';
   const [a, b, c] = hubs;
   const pod = (h, place, cls) => h ? `<a class="card pod ${cls}" href="#/hub/${h.id}"><div class="pod-place">${place}</div>
-    <div class="hub-flag">${flag(h.country)}</div><h3>${esc(hubName(h.name, h.country, h.name_ar))}</h3><div class="muted small">${esc(countryName(h.country))}</div>
+    <div class="hub-flag">${flag(h.country)}</div><h3>${esc(hubName(h.name, h.country, h.name_ar))}</h3><div class="muted small">${esc(countryName(h.country))}</div>${mineTag(h)}
     <div class="pts">${h.score}</div><div class="small muted">${esc(t('points'))}</div></a>` : '<div></div>';
   app.innerHTML = `<div class="page-head"><div class="inner"><h1>${esc(t('Most active hubs'))}</h1>
     <p>${esc(t('Each event a hub has held earns {a} points, plus {b} point for every person checked in at the event.', { a: rules.perEvent, b: rules.perAttendee }))}</p></div></div>
     <div class="podium">${pod(b, 2, 'p2')}${pod(a, 1, 'p1')}${pod(c, 3, 'p3')}</div>
     <div class="table-wrap"><table><thead><tr><th>#</th><th>${esc(t('Hub'))}</th><th class="hide-sm">${esc(t('Events held'))}</th><th class="hide-sm">${esc(t('Attendees'))}</th><th class="w-40">${esc(t('Score'))}</th></tr></thead><tbody>
-    ${hubs.map(h => `<tr><td><b>${h.rank}</b></td><td><a class="hub-link" href="#/hub/${h.id}">${flag(h.country)}<span><b>${esc(hubName(h.name, h.country, h.name_ar))}</b><small class="muted">${esc(countryName(h.country))}</small></span></a></td>
+    ${hubs.map(h => `<tr class="${myIds.has(String(h.id)) ? 'mine' : ''}"><td><b>${h.rank}</b></td><td><a class="hub-link" href="#/hub/${h.id}">${flag(h.country)}<span><b>${esc(hubName(h.name, h.country, h.name_ar))}</b><small class="muted">${esc(countryName(h.country))}${myIds.has(String(h.id)) ? ` · ${esc(t('Your hub'))}` : ''}</small></span></a></td>
       <td class="hide-sm">${h.past_events}</td><td class="hide-sm">${h.attendees}</td>
       <td><div class="score-cell"><div class="bar"><i style="width:${(h.score / max) * 100}%"></i></div><b>${h.score}</b></div></td></tr>`).join('')}
     </tbody></table></div>`;
@@ -1311,9 +1385,10 @@ routes.initiative = async id => {
   </div>`;
   $('#editInit')?.addEventListener('click', () => initForm(hub.id, i));
   $('#addEvent')?.addEventListener('click', () => eventForm(hub.id, null, { initiativeId: i.id }));
-  $('#delInit')?.addEventListener('click', async () => {
+  $('#delInit')?.addEventListener('click', async ev => {
+    const btn = ev.currentTarget;
     if (!(await confirmDialog(t('Delete the initiative “{name}”? Its events stay in the hub.', { name: i.name }), { danger: true, confirmText: t('Delete') }))) return;
-    await api('/initiatives/' + i.id, { method: 'DELETE' }); toast(t('Initiative deleted')); location.hash = '#/hub/' + hub.id;
+    await act(btn, async () => { await api('/initiatives/' + i.id, { method: 'DELETE' }); toast(t('Initiative deleted')); replaceHash('#/hub/' + hub.id); });
   });
 };
 
@@ -1357,6 +1432,7 @@ routes.profile = async () => {
   const body = $('#pbody');
   const show = tab => {
     $$('#ptabs button').forEach(b => b.classList.toggle('active', b.dataset.t === tab));
+    fitTabs(app);
     body.classList.remove('fade-in'); void body.offsetWidth; body.classList.add('fade-in');
     if (tab === 'events') body.innerHTML = `<h3 class="sub">${esc(t('Upcoming'))}</h3><div class="grid events">${upcoming.map(e => eventCard(e)).join('') ||
         empty(esc(t('You haven’t registered for anything yet.')), 'calendar', `<a class="btn sm" href="#/events">${esc(t('Browse events'))}</a>`)}</div>
@@ -1379,7 +1455,7 @@ routes.profile = async () => {
         try { await api('/me', { method: 'PUT', body: formData(ev.target) }); await loadMe(); toast(t('Profile saved')); renderShell(); router({ quiet: true, tab: 'edit' }); }
         catch (err) { $('#pErr').textContent = err.message; Sound.play('error'); }
       }); };
-      $('#rmAvatar')?.addEventListener('click', async () => { await api('/me', { method: 'PUT', body: { avatar: '' } }); await loadMe(); renderShell(); router({ quiet: true, tab: 'edit' }); });
+      $('#rmAvatar')?.addEventListener('click', ev => act(ev.currentTarget, async () => { await api('/me', { method: 'PUT', body: { avatar: '' } }); await loadMe(); renderShell(); toast(t('Photo removed'), 'info'); router({ quiet: true, tab: 'edit' }); }));
     }
     if (tab === 'security') {
       const googleOnly = FIREBASE_MODE && !(u.providers || []).includes('password');
@@ -1404,9 +1480,9 @@ routes.profile = async () => {
       $('#delMe').onclick = () => modal(t('Delete account'), `<form class="form" id="dmf"><p class="muted">${esc(googleOnly ? t('Confirm with your Google account. This cannot be undone.') : t('Enter your password to confirm. This cannot be undone.'))}</p>
         ${googleOnly ? '' : `<label>${esc(t('Password'))}<input name="password" type="password" required /></label>`}<div class="error" id="dmErr"></div>
         <button class="btn danger-solid">${esc(t('Delete my account'))}</button></form>`, (box, close) => {
-        $('#dmf', box).onsubmit = async ev => { ev.preventDefault();
+        $('#dmf', box).onsubmit = ev => { ev.preventDefault(); withBusy(ev.submitter, async () => {
           try { await api('/me', { method: 'DELETE', body: googleOnly ? { google: true } : formData(ev.target) }); close(); ME = { user: null }; renderShell(); location.hash = '#/login'; toast(t('Your account was deleted.'), 'info'); }
-          catch (err) { $('#dmErr', box).textContent = err.message; Sound.play('error'); } };
+          catch (err) { $('#dmErr', box).textContent = err.message; Sound.play('error'); } }); };
       });
     }
   };
@@ -1569,7 +1645,7 @@ routes.admin = async (_, query) => {
       body.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => hubForm(d.hubs.find(h => String(h.id) === b.dataset.edit)));
       body.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
         if (!(await confirmDialog(t('Delete {name} with all its events and memberships? This cannot be undone.', { name: b.dataset.name }), { danger: true, confirmText: t('Delete hub') }))) return;
-        await api('/admin/hubs/' + b.dataset.del, { method: 'DELETE' }); toast(t('Hub deleted')); router({ quiet: true });
+        await act(b, async () => { await api('/admin/hubs/' + b.dataset.del, { method: 'DELETE' }); toast(t('Hub deleted')); router({ quiet: true }); });
       });
     };
     $('#hq').oninput = draw; draw();
@@ -1582,11 +1658,12 @@ routes.admin = async (_, query) => {
       <a class="small" href="#/hub/${p.hub_id}">${esc(hubName(p.hub_name, null, p.hub_name_ar))}</a><span class="small muted hide-sm">${esc(fmtShort(p.created_at))}</span>
       <button class="btn sm" data-ok="${p.hub_id}:${p.user_id}">${ic('check')}${esc(t('Approve'))}</button>
       <button class="btn sm danger" data-no="${p.hub_id}:${p.user_id}">${esc(t('Decline'))}</button></div>`).join('')}</div>` : empty(esc(t('No pending requests.')), 'check'));
-    body.querySelectorAll('[data-ok],[data-no]').forEach(b => b.onclick = async () => {
+    body.querySelectorAll('[data-ok],[data-no]').forEach(b => b.onclick = () => act(b, async () => {
       const [h, u] = (b.dataset.ok || b.dataset.no).split(':');
       await api(`/hubs/${h}/members/${u}`, { method: 'PUT', body: { status: b.dataset.ok ? 'approved' : 'removed' } });
+      if (b.dataset.ok) Sound.play('celebrate');
       toast(b.dataset.ok ? t('Member approved') : t('Request declined')); router({ quiet: true });
-    });
+    }));
   }
 
   if (tab === 'accounts' && isSuper()) {
@@ -1619,7 +1696,7 @@ routes.admin = async (_, query) => {
       });
       body.querySelectorAll('[data-udel]').forEach(b => b.onclick = async () => {
         if (!(await confirmDialog(t('Permanently delete {name}’s account?', { name: b.dataset.name }), { danger: true, confirmText: t('Delete account') }))) return;
-        await api('/admin/users/' + b.dataset.udel, { method: 'DELETE' }); toast(t('Account deleted')); router({ quiet: true });
+        await act(b, async () => { await api('/admin/users/' + b.dataset.udel, { method: 'DELETE' }); toast(t('Account deleted')); router({ quiet: true }); });
       });
     };
     $('#uq').oninput = draw; draw();
@@ -1806,6 +1883,27 @@ async function eventForm(hubId, ev, opts = {}) {
 // =====================================================================
 // Router
 // =====================================================================
+// Placeholder shapes shown while a page loads, so the screen does not jump.
+function skeleton(name) {
+  if (['login', 'signup', 'welcome', 'settings'].includes(name)) return '<div class="loading"><span class="spinner"></span></div>';
+  const card = '<div class="sk-card"><i class="sk sk-img"></i><i class="sk sk-line w70"></i><i class="sk sk-line w40"></i></div>';
+  return `<div class="skeleton" aria-busy="true" aria-label="${esc(t('Loading…'))}"><div class="sk-head"><i class="sk sk-line w30 light"></i><i class="sk sk-title light"></i><i class="sk sk-line w50 light"></i></div>
+    <div class="sk-grid">${card.repeat(3)}</div></div>`;
+}
+// Tab rows that do not fit scroll sideways: keep the chosen tab in view and fade the edge that has more.
+function fitTabs(root = document) {
+  $$('.tabs', root).forEach(tb => {
+    const edge = () => {
+      const max = tb.scrollWidth - tb.clientWidth, x = Math.abs(tb.scrollLeft);
+      tb.classList.toggle('more-end', max > 4 && x < max - 4); tb.classList.toggle('more-start', max > 4 && x > 4);
+    };
+    if (!tb.dataset.fit) { tb.dataset.fit = 1; tb.addEventListener('scroll', edge, { passive: true }); }
+    const a = $('.active', tb);
+    if (a && tb.scrollWidth > tb.clientWidth) { const r = a.getBoundingClientRect(), b = tb.getBoundingClientRect(); if (r.left < b.left + 20 || r.right > b.right - 20) tb.scrollLeft += r.left - (b.left + b.width / 2 - r.width / 2); }
+    edge();
+  });
+}
+addEventListener('resize', () => fitTabs());
 function currentRoute() {
   const [pathPart, qs] = location.hash.replace(/^#\/?/, '').split('?');
   const [name, param] = pathPart.split('/');
@@ -1829,15 +1927,18 @@ async function router(opts = {}) {
   router.tab = opts.tab || null;
   renderShell();
   const page = routes[name] || routes[''];
-  if (isNewPage && !opts.quiet) app.innerHTML = '<div class="loading"><span class="spinner"></span></div>';
+  if (isNewPage && !opts.quiet) app.innerHTML = skeleton(name);
   try { await page(param, query); }
   catch (err) { app.innerHTML = empty(esc(err.message), 'alert', `<a class="btn sm" href="#/">${esc(t('Go home'))}</a>`); }
   app.classList.toggle('animate', isNewPage && !opts.quiet);
+  fitTabs(app);
   if (isNewPage && !opts.quiet) { animateIn(app); if (!opts.keepScroll) window.scrollTo(0, 0); $('#app').focus({ preventScroll: true }); }
   document.title = (name && name !== '' ? t({ hub: 'Hub', event: 'Event', events: 'Events', leaderboard: 'Leaderboard', profile: 'My profile',
     settings: 'Settings', admin: 'Admin', login: 'Sign in', signup: 'Create account', welcome: 'Welcome', initiative: 'Initiative' }[name] || 'Hubs') + ' · ' : '') + t('Al Sharq Hubs');
 }
 window.addEventListener('hashchange', () => { Sound.play('nav'); router(); });
+window.addEventListener('offline', () => toast(t('You are offline. Some things may not load until you reconnect.'), 'error'));
+window.addEventListener('online', () => toast(t('Back online.'), 'info'));
 async function loadMe(applyServerSettings = false) {
   ME = await api('/me').catch(err => { if (FIREBASE_MODE) toast(err.message, 'error'); return { user: null }; });
   if (FIREBASE_MODE && ME.user?.verify_for_admin && !loadMe.nagged) { loadMe.nagged = true; toast(t('Verify your email to activate super admin access.'), 'info'); }

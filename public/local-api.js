@@ -456,6 +456,12 @@
       else db.memberships = db.memberships.filter(x => !(x.hub_id === hubId && x.user_id === uid));
       return { ok: true };
     }],
+    ['GET', /^\/requests\/pending$/, (q, b, p, u) => {
+      const by = new Map();
+      for (const m of db.memberships) if (m.status === 'pending' && canManage(u, m.hub_id)) by.set(m.hub_id, (by.get(m.hub_id) || 0) + 1);
+      return [...by].map(([id, n]) => { const h = hubById(id); return { hub_id: id, hub_name: h.name, hub_name_ar: h.name_ar || null, country: h.country, n }; })
+        .sort((a, b) => b.n - a.n || a.hub_name.localeCompare(b.hub_name));
+    }],
     ['GET', /^\/admin\/overview$/, (q, b, p, u) => {
       needAdmin(u);
       const scores = Object.fromEntries(hubScores().map(s => [s.id, s]));

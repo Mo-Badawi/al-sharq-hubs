@@ -823,6 +823,19 @@
       return { ok: true };
     }],
 
+    ['GET', R('/requests/pending'), async (q, b, p, u) => {
+      await live();
+      const admin = ['admin', 'super_admin'].includes(u.role);
+      const mine = [...hubs.values()].filter(h => admin || leads(u, h));
+      if (!mine.length) return [];
+      const list = admin ? await pendingRequests()
+        : (await Promise.all(mine.map(h => F.getDocs(F.query(col(`hubs/${h.id}/members`), F.where('status', '==', 'pending'))).catch(() => null))))
+          .flatMap(l => (l ? l.docs.map(x => x.data()) : []));
+      const by = new Map();
+      for (const m of list) if (hubs.has(m.hub_id)) by.set(m.hub_id, (by.get(m.hub_id) || 0) + 1);
+      return [...by].map(([id, n]) => { const h = hubs.get(id); return { hub_id: id, hub_name: h.name, hub_name_ar: h.name_ar || null, country: h.country, n }; })
+        .sort((a, b) => b.n - a.n || a.hub_name.localeCompare(b.hub_name));
+    }],
     ['GET', R('/admin/overview'), async (q, b, p, u) => {
       needAdmin(u); await live();
       const scores = Object.fromEntries(hubScores().map(s => [s.id, s])), evs = [...events.values()];

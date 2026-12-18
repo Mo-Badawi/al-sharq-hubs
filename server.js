@@ -570,6 +570,13 @@ app.put('/api/hubs/:id/members/:uid', (req, res) => {
   res.json({ ok: true });
 });
 
+// Join requests waiting in the hubs this person manages, counted per hub (for the home page).
+app.get('/api/requests/pending', (req, res) => {
+  const rows = all(`SELECT h.id AS hub_id, h.name AS hub_name, h.name_ar AS hub_name_ar, h.country, COUNT(*) AS n FROM memberships m
+    JOIN hubs h ON h.id=m.hub_id WHERE m.status='pending' GROUP BY h.id ORDER BY n DESC, h.name`);
+  res.json(rows.filter(r => canManageHub(req.user, r.hub_id)));
+});
+
 // ---------- admin ----------
 app.get('/api/admin/overview', requireAdmin, (_req, res) => {
   const scores = Object.fromEntries(hubScores().map(s => [s.id, s]));
