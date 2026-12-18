@@ -18,6 +18,8 @@ const PROJECT = 'al-sharq-youth';
 const SITE = 'https://mo-badawi.github.io/al-sharq-hubs/';
 const MAX_AGE_HOURS = 72; // older requests are not announced (for example the first time this runs)
 const DRY = process.argv.includes('--dry-run');
+// RESEND=1 (a manual run with "resend" ticked) announces every pending request of the last 72 hours again.
+const RESEND = process.env.RESEND === 'true' || process.env.RESEND === '1';
 
 initializeApp({ credential: applicationDefault(), projectId: PROJECT });
 const db = getFirestore();
@@ -79,7 +81,7 @@ let writes = 0;
 for (const m of pending) {
   const id = `${m.hub_id}_${m.user_id}`;
   stillPending.add(id);
-  if (done.get(id)?.created_at === m.created_at) continue;                // already announced
+  if (!RESEND && done.get(id)?.created_at === m.created_at && !done.get(id)?.failed) continue; // already announced
   if (Date.now() - toMs(m.created_at) > MAX_AGE_HOURS * 3600e3) {         // too old to announce
     w.set(db.doc('notified/' + id), { created_at: m.created_at, skipped: true }); writes++;
     continue;
@@ -117,16 +119,25 @@ if (fresh.length) {
     if (!u || u.disabled) { if (!DRY) await s.ref.delete(); gone++; continue; }
     const payload = message(u.settings?.lang || 'en', inbox.get(sub.user_id), ['admin', 'super_admin'].includes(u.role));
     if (DRY) { console.log('would send', sub.user_id, JSON.stringify(payload)); continue; }
+    const target = { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, body = JSON.stringify(payload);
+    const host = (() => { try { return new URL(sub.endpoint).host; } catch { return '?'; } })();
     try {
-      await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, JSON.stringify(payload),
-        { TTL: 24 * 3600, urgency: 'high', topic: 'join-requests' });
+      try { await webpush.sendNotification(target, body, { TTL: 24 * 3600, urgency: 'high', topic: 'join-requests' }); }
+      catch (e) {
+        if (e.statusCode !== 400) throw e;
+        // some push services refuse optional headers: try once more with the plain message
+        console.log(`${host} refused the message (400 ${String(e.body || '').slice(0, 200)}), trying again without extra headers.`);
+        await webpush.sendNotification(target, body, { TTL: 24 * 3600 });
+      }
       sent++;
     } catch (e) {
       if (e.statusCode === 404 || e.statusCode === 410) { await s.ref.delete(); gone++; } // the device turned notifications off
-      else { failed++; console.log(`Send failed (${e.statusCode || e.message}) for one device.`); }
+      else { failed++; console.log(`Send failed for one device at ${host}: ${e.statusCode || ''} ${String(e.body || e.message || '').slice(0, 200)}`); }
     }
   }
   console.log(`Sent ${sent}, removed ${gone} old device(s), ${failed} failed.`);
-  for (const f of fresh) { w.set(db.doc('notified/' + f.id), { created_at: f.req.created_at, at: new Date().toISOString() }); writes++; }
+  // if nothing could be delivered, try these requests again on the next run (until they are 72 hours old)
+  const allFailed = failed > 0 && sent === 0;
+  for (const f of fresh) { w.set(db.doc('notified/' + f.id), { created_at: f.req.created_at, at: new Date().toISOString(), ...(allFailed ? { failed: true } : {}) }); writes++; }
 }
 if (writes && !DRY) await w.commit();

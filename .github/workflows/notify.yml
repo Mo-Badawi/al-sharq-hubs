@@ -11,6 +11,11 @@ on:
     branches: [main]
     paths: [scripts/notify.mjs, .github/workflows/notify.yml]
   workflow_dispatch:
+    inputs:
+      resend:
+        description: Announce every pending request of the last 72 hours again
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,6 +41,7 @@ jobs:
       - name: Send push notifications for new join requests
         env:
           SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          RESEND: ${{ inputs.resend || false }}
         run: |
           if [ -z "$SERVICE_ACCOUNT" ]; then
             echo "::error::The FIREBASE_SERVICE_ACCOUNT secret is missing. Add it under Settings > Secrets and variables > Actions."
