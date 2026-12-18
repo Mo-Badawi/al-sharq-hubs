@@ -339,6 +339,10 @@
       return (await Promise.all(refs.map(r => F.getDoc(r).catch(() => null)))).filter(x => x && x.exists());
     }
   }
+  // Firebase writes its account emails (verify, reset password) in the language set here: use the app's language.
+  function emailLang() {
+    try { auth.languageCode = JSON.parse(localStorage.getItem('alsharq-hubs-settings') || '{}').lang || 'en'; } catch { auth.languageCode = 'en'; }
+  }
   async function pendingRequests() {
     try {
       testNoIndex();
@@ -411,7 +415,7 @@
         role: 'user', settings: cleanSettings(b.settings), created_at: sqlNow(), updated_at: sqlNow() });
       await F.setDoc(d('profiles/' + cred.user.uid), { name, avatar: null, country });
       await F.setDoc(d('directory/' + cred.user.uid), { name, email: cred.user.email });
-      F.sendEmailVerification(cred.user).catch(() => {});
+      emailLang(); F.sendEmailVerification(cred.user).catch(() => {});
       meCache = null;
       return { ok: true };
     }, true],
@@ -450,11 +454,12 @@
     ['POST', R('/auth/reset'), async (_, b) => {
       const email = String(b.email || '').trim().toLowerCase();
       if (!/^\S+@\S+\.\S+$/.test(email)) fail(400, 'Please enter a valid email.');
+      emailLang();
       try { await F.sendPasswordResetEmail(auth, email); }
       catch (e) { if (e.code === 'auth/too-many-requests' || e.code === 'auth/network-request-failed') throw e; }
       return { ok: true }; // same answer whether or not the account exists
     }, true],
-    ['POST', R('/auth/verify'), async () => { await me(); await F.sendEmailVerification(currentUser); return { ok: true }; }],
+    ['POST', R('/auth/verify'), async () => { await me(); emailLang(); await F.sendEmailVerification(currentUser); return { ok: true }; }],
 
     ['GET', R('/me'), async () => {
       if (!currentUser) return { user: null };
