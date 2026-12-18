@@ -190,7 +190,7 @@
     return db.hubs.map(h => {
       const evs = db.events.filter(e => e.hub_id === h.id), past = evs.filter(isPast);
       const pastIds = new Set(past.map(e => e.id));
-      const attendees = db.registrations.filter(r => pastIds.has(r.event_id)).length;
+      const attendees = db.registrations.filter(r => pastIds.has(r.event_id) && r.checked_in_at).length; // people checked in at the door
       return { id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city, events_count: evs.length, past_events: past.length, attendees,
         members_count: db.memberships.filter(m => m.hub_id === h.id && m.status === 'approved').length,
         score: past.length * POINTS_PER_EVENT + attendees * POINTS_PER_ATTENDEE };

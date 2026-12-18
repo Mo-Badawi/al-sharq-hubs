@@ -233,7 +233,7 @@
     const evs = [...events.values()];
     return [...hubs.values()].map(h => {
       const mine = evs.filter(e => e.hub_id === h.id), past = mine.filter(isPast);
-      const attendees = past.reduce((n, e) => n + (e.registered_count || 0), 0);
+      const attendees = past.reduce((n, e) => n + (e.checked_in_count || 0), 0); // people checked in at the door
       return { id: h.id, name: h.name, name_ar: h.name_ar || null, country: h.country, city: h.city, events_count: mine.length, past_events: past.length, attendees,
         members_count: h.members_count || 0, score: past.length * POINTS_PER_EVENT + attendees * POINTS_PER_ATTENDEE };
     }).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name)).map((h, i) => ({ ...h, rank: i + 1 }));
@@ -370,7 +370,9 @@
     for (const r of regs) {
       if (!events.has(r.data().event_id)) continue;
       B.group(2); B.delete(r.ref);
-      B.update(d('events/' + r.data().event_id), { registered_count: F.increment(-1) });
+      B.update(d('events/' + r.data().event_id), r.data().checked_in_at
+        ? { registered_count: F.increment(-1), checked_in_count: F.increment(-1), ci_last: uid }
+        : { registered_count: F.increment(-1) });
     }
   }
 
@@ -658,7 +660,9 @@
         const [es, rs] = [await tx.get(evRef), await tx.get(regRef)];
         if (!rs.exists()) return;
         tx.delete(regRef);
-        if (es.exists()) tx.update(evRef, { registered_count: Math.max(0, (es.data().registered_count || 0) - 1) });
+        if (es.exists()) tx.update(evRef, rs.data().checked_in_at
+          ? { registered_count: Math.max(0, (es.data().registered_count || 0) - 1), checked_in_count: Math.max(0, (es.data().checked_in_count || 0) - 1), ci_last: u.id }
+          : { registered_count: Math.max(0, (es.data().registered_count || 0) - 1) });
       });
       return { ok: true };
     }],
@@ -674,18 +678,30 @@
         snap = (await F.getDocs(F.query(col(`events/${id}/registrations`), F.where('code', '==', code)))).docs[0];
       }
       if (!snap?.exists()) fail(404, 'No registration matches this ticket.');
-      const r = snap.data(), prof = await profile(r.user_id);
-      const attendee = { ...card(r, prof?.avatar || null), checked_in_at: r.checked_in_at || null };
-      if (r.checked_in_at) return { status: 'already', attendee };
-      attendee.checked_in_at = sqlNow();
-      await F.updateDoc(snap.ref, { checked_in_at: attendee.checked_in_at, checked_in_by: u.id });
-      return { status: 'checked_in', attendee };
+      const prof = await profile(snap.data().user_id), evRef = d('events/' + id);
+      // a transaction, so two organisers scanning the same ticket count it once
+      return F.runTransaction(db, async tx => {
+        const [rs, es] = [await tx.get(snap.ref), await tx.get(evRef)];
+        if (!rs.exists() || !es.exists()) fail(404, 'No registration matches this ticket.');
+        const r = rs.data(), attendee = { ...card(r, prof?.avatar || null), checked_in_at: r.checked_in_at || null };
+        if (r.checked_in_at) return { status: 'already', attendee };
+        attendee.checked_in_at = sqlNow();
+        tx.update(snap.ref, { checked_in_at: attendee.checked_in_at, checked_in_by: u.id });
+        tx.update(evRef, { checked_in_count: (es.data().checked_in_count || 0) + 1, ci_last: r.user_id });
+        return { status: 'checked_in', attendee };
+      });
     }],
     ['DELETE', R('/events/:id/checkin/:id'), async (q, b, [id, uid], u) => {
       await live();
       const e = events.get(id) || fail(404, 'Event not found.');
       if (!canManageEvent(u, e)) fail(403, 'Only the event’s organisers can check people in.');
-      await F.updateDoc(d(`events/${id}/registrations/${uid}`), { checked_in_at: null, checked_in_by: null });
+      const regRef = d(`events/${id}/registrations/${uid}`), evRef = d('events/' + id);
+      await F.runTransaction(db, async tx => {
+        const [rs, es] = [await tx.get(regRef), await tx.get(evRef)];
+        if (!rs.exists() || !rs.data().checked_in_at || !es.exists()) return;
+        tx.update(regRef, { checked_in_at: null, checked_in_by: null });
+        tx.update(evRef, { checked_in_count: Math.max(0, (es.data().checked_in_count || 0) - 1), ci_last: uid });
+      });
       return { ok: true };
     }],
     ['POST', R('/hubs/:id/join'), async (q, b, [id], u) => {

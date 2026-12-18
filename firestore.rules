@@ -181,21 +181,44 @@ service cloud.firestore {
         && (d.get('capacity', null) == null || (d.capacity is int && d.capacity > 0))
         && d.members_only is bool && d.has_attend_link is bool && d.has_poster is bool
         && d.registered_count is int && d.registered_count >= 0
+        && ciCount(d) is int && ciCount(d) >= 0 && (d.get('ci_last', null) == null || d.ci_last is string)
         // an event can belong to one of its hub's initiatives
         && (d.get('initiative_id', null) == null
           || (d.initiative_id is string && exists(initPath(d.initiative_id))
             && get(initPath(d.initiative_id)).data.hub_id == d.hub_id));
     }
 
+    // How many people were checked in (the leaderboard counts these). It moves by exactly one, in the same
+    // write as the check-in, undo or removal of that person's registration (named in ci_last).
+    function ciCount(d) { return d.get('checked_in_count', 0); }
+    function ciAt(doc) { return doc.data.get('checked_in_at', null); }
+    function ciStep(e, uid) {
+      return uid is string && (
+        (ciCount(request.resource.data) == ciCount(resource.data) + 1
+          && ciAt(get(regPath(e, uid))) == null && existsAfter(regPath(e, uid)) && ciAt(getAfter(regPath(e, uid))) != null)
+        || (ciCount(request.resource.data) == ciCount(resource.data) - 1
+          && ciAt(get(regPath(e, uid))) != null
+          && (!existsAfter(regPath(e, uid)) || ciAt(getAfter(regPath(e, uid))) == null)));
+    }
+    function ciSame() { return ciCount(request.resource.data) == ciCount(resource.data); }
+
     match /events/{e} {
       allow read: if active();
       allow create: if managesEv(request.resource.data) && validEvent(request.resource.data)
-        && request.resource.data.registered_count == 0;
+        && request.resource.data.registered_count == 0 && ciCount(request.resource.data) == 0;
       allow delete: if managesEv(resource.data);
       // a lead can edit their initiative's events but cannot move them out of initiatives they lead
       allow update: if (managesEv(resource.data) && managesEv(request.resource.data)
           && request.resource.data.hub_id == resource.data.hub_id
-          && validEvent(request.resource.data))
+          && validEvent(request.resource.data)
+          && (ciSame() || ciStep(e, request.resource.data.get('ci_last', null))))
+        // organisers check a person in or undo it
+        || (managesEv(resource.data) && changedOnly(['checked_in_count', 'ci_last']) && ciStep(e, request.resource.data.ci_last))
+        // someone who was checked in leaves the event (or deletes their account)
+        || (active() && changedOnly(['registered_count', 'checked_in_count', 'ci_last'])
+          && request.resource.data.registered_count == resource.data.registered_count - 1
+          && exists(regPath(e, me())) && !existsAfter(regPath(e, me()))
+          && request.resource.data.ci_last == me() && ciStep(e, me()))
         // registering or unregistering moves the count by exactly one, together with the registration itself
         || (active() && changedOnly(['registered_count']) && (
           (request.resource.data.registered_count == resource.data.registered_count + 1
@@ -224,12 +247,14 @@ service cloud.firestore {
         allow update: if (signedIn() && me() == r && !('code' in resource.data)
             && changedOnly(['code']) && ticketOk(request.resource.data.code) && request.resource.data.code != null)
           || (managesEv(get(eventPath(e)).data) && changedOnly(['checked_in_at', 'checked_in_by'])
+            && ciCount(getAfter(eventPath(e)).data) == ciCount(get(eventPath(e)).data) + (request.resource.data.checked_in_at == null ? -1 : 1)
             && (request.resource.data.checked_in_at == null
               ? request.resource.data.get('checked_in_by', null) == null
               : (request.resource.data.checked_in_at is string && request.resource.data.checked_in_at.size() <= 30
                 && request.resource.data.checked_in_by == me())));
         allow delete: if (signedIn() && me() == r
-            && getAfter(eventPath(e)).data.registered_count == get(eventPath(e)).data.registered_count - 1)
+            && getAfter(eventPath(e)).data.registered_count == get(eventPath(e)).data.registered_count - 1
+            && (ciAt(resource) == null || ciCount(getAfter(eventPath(e)).data) == ciCount(get(eventPath(e)).data) - 1))
           || managesEv(get(eventPath(e)).data);
       }
     }

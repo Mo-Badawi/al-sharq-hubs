@@ -1038,7 +1038,7 @@ routes.event = async id => {
     : registered ? `<div class="notice ok">${ic('check')}${esc(t('You’re registered. See you there!'))}</div>${checkedIn}${ticketBtn}
         ${e.attend_link ? `<a class="btn block" href="${esc(e.attend_link)}" target="_blank" rel="noopener noreferrer">${ic('external')}${esc(t('Open the link to attend'))}</a>` : ''}
         <button class="btn block outline" id="ics">${ic('calplus')}${esc(t('Add to calendar'))}</button>
-        <button class="btn block ghost danger-text" id="unreg">${esc(t('Cancel my registration'))}</button>`
+        ${ticket?.checked_in_at ? '' : `<button class="btn block ghost danger-text" id="unreg">${esc(t('Cancel my registration'))}</button>`}`
     : full ? `<button class="btn block" disabled>${esc(t('This event is full'))}</button>`
     : `<button class="btn block lg" id="reg">${ic('check')}${esc(t('Register'))}</button>
        ${e.has_attend_link ? `<p class="small muted center">${ic('lock')} ${esc(t('The link to attend is shared after you register.'))}</p>` : ''}`;
@@ -1268,7 +1268,7 @@ routes.leaderboard = async () => {
     <div class="hub-flag">${flag(h.country)}</div><h3>${esc(hubName(h.name, h.country, h.name_ar))}</h3><div class="muted small">${esc(countryName(h.country))}</div>
     <div class="pts">${h.score}</div><div class="small muted">${esc(t('points'))}</div></a>` : '<div></div>';
   app.innerHTML = `<div class="page-head"><div class="inner"><h1>${esc(t('Most active hubs'))}</h1>
-    <p>${esc(t('Each event a hub has held earns {a} points, plus {b} point for every person who attended.', { a: rules.perEvent, b: rules.perAttendee }))}</p></div></div>
+    <p>${esc(t('Each event a hub has held earns {a} points, plus {b} point for every person checked in at the event.', { a: rules.perEvent, b: rules.perAttendee }))}</p></div></div>
     <div class="podium">${pod(b, 2, 'p2')}${pod(a, 1, 'p1')}${pod(c, 3, 'p3')}</div>
     <div class="table-wrap"><table><thead><tr><th>#</th><th>${esc(t('Hub'))}</th><th class="hide-sm">${esc(t('Events held'))}</th><th class="hide-sm">${esc(t('Attendees'))}</th><th class="w-40">${esc(t('Score'))}</th></tr></thead><tbody>
     ${hubs.map(h => `<tr><td><b>${h.rank}</b></td><td><a class="hub-link" href="#/hub/${h.id}">${flag(h.country)}<span><b>${esc(hubName(h.name, h.country, h.name_ar))}</b><small class="muted">${esc(countryName(h.country))}</small></span></a></td>

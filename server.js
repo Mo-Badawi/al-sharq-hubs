@@ -186,7 +186,7 @@ function hubScores() {
       (SELECT COUNT(*) FROM events e WHERE e.hub_id=h.id) AS events_count,
       (SELECT COUNT(*) FROM events e WHERE e.hub_id=h.id AND e.starts_at <= datetime('now')) AS past_events,
       (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id=r.event_id
-         WHERE e.hub_id=h.id AND e.starts_at <= datetime('now')) AS attendees,
+         WHERE e.hub_id=h.id AND e.starts_at <= datetime('now') AND r.checked_in_at IS NOT NULL) AS attendees,
       (SELECT COUNT(*) FROM memberships m WHERE m.hub_id=h.id AND m.status='approved') AS members_count
     FROM hubs h`)
     .map(r => ({ ...r, score: r.past_events * POINTS_PER_EVENT + r.attendees * POINTS_PER_ATTENDEE }))

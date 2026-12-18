@@ -24,7 +24,7 @@ Member lists are private. Only admins and that hub's coordinator can see them. E
 
 **Roles inside a hub:** coordinators can give members (and themselves) one or more role tags, such as *Social media* or *Session mentor*, and filter the member list by role.
 
-**Activity score (leaderboard):** a hub gets **10 points for every event it has held**, plus **1 point for every person who attended** a past event. Upcoming events add points once they have happened, so nobody can climb the ranking by posting events that never take place. You can change both values at the top of `server.js`.
+**Activity score (leaderboard):** a hub gets **10 points for every event it has held**, plus **1 point for every person checked in** at a past event (see QR check-in). Registering alone earns no points. Upcoming events add points once they have happened, so nobody can climb the ranking by posting events that never take place. You can change both values at the top of `server.js`.
 
 ## Live app
 

@@ -178,7 +178,7 @@
     ["Event deleted", "تم حذف الفعالية", "Etkinlik silindi"],
     ["Most active hubs", "الدواوين الأكثر نشاطًا", "En aktif merkezler"],
     ["Leaderboard", "لوحة الصدارة", "Sıralama"],
-    ["Each event a hub has held earns {a} points, plus {b} point for every person who attended.", "كل فعالية يقيمها الديوان تمنحه {a} نقاط، إضافة إلى {b} نقطة عن كل شخص حضر.", "Bir merkezin düzenlediği her etkinlik {a} puan, katılan her kişi ise {b} puan kazandırır."],
+    ["Each event a hub has held earns {a} points, plus {b} point for every person checked in at the event.", "كل فعالية يقيمها الديوان تمنحه {a} نقاط، إضافة إلى {b} نقطة عن كل شخص سُجّل حضوره في الفعالية.", "Bir merkezin düzenlediği her etkinlik {a} puan, etkinlikte girişi yapılan her kişi ise {b} puan kazandırır."],
     ["Score", "النقاط", "Puan"],
     ["Change photo", "تغيير الصورة", "Fotoğrafı değiştir"],
     ["Joined {date}", "انضم في {date}", "Katılım: {date}"],
